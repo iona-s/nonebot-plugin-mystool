@@ -234,6 +234,6 @@ async def _(event: Union[GeneralPrivateMessageEvent], matcher: Matcher, bbs_uid=
         await matcher.finish('🚪已成功退出')
     user_account = PluginDataManager.plugin_data.users[event.get_user_id()].accounts
     if bbs_uid in user_account:
-        await output_cookies.finish(json.dumps(user_account[bbs_uid].cookies.dict(cookie_type=True), indent=4))
+        await output_cookies.finish(json.dumps(user_account[bbs_uid].cookies.to_dict(cookie_type=True), indent=4))
     else:
         await matcher.reject('⚠️您输入的账号不在以上账号内，请重新输入')

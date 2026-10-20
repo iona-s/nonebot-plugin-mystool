@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 import httpx
 import tenacity
+from nonebot.compat import type_validate_python
 
 from ..api.common import ApiResultHandler, HEADERS_API_TAKUMI_MOBILE, is_incorrect_return, \
     device_login, device_save
@@ -79,7 +80,7 @@ class BaseGameSign:
                                                timeout=plugin_config.preference.timeout)
                     award_list = []
                     for award in res.json()["data"]["awards"]:
-                        award_list.append(Award.parse_obj(award))
+                        award_list.append(type_validate_python(Award, award))
                     return BaseApiStatus(success=True), award_list
         except tenacity.RetryError as e:
             if is_incorrect_return(e):
@@ -110,7 +111,7 @@ class BaseGameSign:
                     headers["DS"] = generate_ds() if platform == "ios" else generate_ds(platform="android")
                     async with httpx.AsyncClient() as client:
                         res = await client.get(self.url_info, headers=headers,
-                                               cookies=self.account.cookies.dict(),
+                                               cookies=self.account.cookies.to_dict(),
                                                timeout=plugin_config.preference.timeout)
                     api_result = ApiResultHandler(res.json())
                     if api_result.login_expired:
@@ -123,7 +124,7 @@ class BaseGameSign:
                             f"获取签到数据 - 用户 {self.account.display_name} DS 校验失败")
                         logger.debug(f"网络请求返回: {res.text}")
                         return BaseApiStatus(invalid_ds=True), None
-                    return BaseApiStatus(success=True), GameSignInfo.parse_obj(api_result.data)
+                    return BaseApiStatus(success=True), type_validate_python(GameSignInfo, api_result.data)
         except tenacity.RetryError as e:
             if is_incorrect_return(e):
                 logger.exception(f"获取签到数据 - 服务器没有正确返回")
@@ -185,7 +186,7 @@ class BaseGameSign:
                         res = await client.post(
                             self.url_sign,
                             headers=headers,
-                            cookies=self.account.cookies.dict(),
+                            cookies=self.account.cookies.to_dict(),
                             timeout=plugin_config.preference.timeout,
                             json=content
                         )
@@ -205,7 +206,7 @@ class BaseGameSign:
                         logger.warning(
                             f"{plugin_config.preference.log_head}游戏签到 - 用户 {self.account.display_name} 可能被人机验证阻拦")
                         logger.debug(f"{plugin_config.preference.log_head}网络请求返回: {res.text}")
-                        return BaseApiStatus(need_verify=True), MmtData.parse_obj(api_result.data)
+                        return BaseApiStatus(need_verify=True), type_validate_python(MmtData, api_result.data)
                     else:
                         logger.success(f"游戏签到 - 用户 {self.account.display_name} 签到成功")
                         logger.debug(f"网络请求返回: {res.text}")

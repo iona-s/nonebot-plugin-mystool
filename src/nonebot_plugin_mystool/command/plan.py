@@ -15,7 +15,7 @@ from nonebot.internal.matcher import Matcher
 from nonebot.params import CommandArg
 from nonebot_plugin_apscheduler import scheduler
 from nonebot_plugin_saa import Image
-from pydantic import BaseModel
+from pydantic import Field
 
 from ..api import BaseGameSign
 from ..api import BaseMission, get_missions_state
@@ -23,7 +23,7 @@ from ..api.common import genshin_note, get_game_record, starrail_note
 from ..command.common import CommandRegistry
 from ..command.exchange import generate_image
 from ..model import (MissionStatus, PluginDataManager, plugin_config, UserData, CommandUsage, GenshinNoteNotice,
-                     StarRailNoteNotice)
+                     StarRailNoteNotice, MystoolModel)
 from ..utils import get_file, logger, COMMAND_BEGIN, GeneralMessageEvent, send_private_msg, get_all_bind, \
     get_unique_users, get_validate, read_admin_list
 
@@ -148,12 +148,12 @@ async def _(event: Union[GeneralMessageEvent], matcher: Matcher, command_arg=Com
                                msgs_list=msgs_list)
 
 
-class NoteNoticeStatus(BaseModel):
+class NoteNoticeStatus(MystoolModel):
     """
     账号便笺通知状态
     """
-    genshin = GenshinNoteNotice()
-    starrail = StarRailNoteNotice()
+    genshin: GenshinNoteNotice = Field(default_factory=GenshinNoteNotice)
+    starrail: StarRailNoteNotice = Field(default_factory=StarRailNoteNotice)
 
 
 note_notice_status: Dict[str, NoteNoticeStatus] = {}

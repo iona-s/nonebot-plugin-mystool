@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from datetime import time, timedelta, datetime
@@ -5,10 +6,12 @@ from pathlib import Path
 from typing import Union, Optional, Tuple, Any, Dict, TYPE_CHECKING
 
 import nonebot
+from dotenv import dotenv_values
+from nonebot.compat import field_validator, type_validate_json, type_validate_python
 from nonebot.log import logger
-from pydantic import BaseModel, BaseSettings, validator
+from pydantic import Field
 
-from ..model.common import data_path
+from ..model.common import data_path, MystoolModel, model_dump_json
 
 if TYPE_CHECKING:
     IntStr = Union[int, str]
@@ -22,7 +25,7 @@ plugin_config_path = data_path / "configV2.json"
 _driver = nonebot.get_driver()
 
 
-class Preference(BaseModel):
+class Preference(MystoolModel):
     """
     偏好设置
     """
@@ -74,7 +77,7 @@ class Preference(BaseModel):
     '''每次检查原神便笺间隔，单位为分钟'''
     global_geetest: bool = False
     '''是否使用插件配置的全局打码接口，而不是用户个人配置的打码接口，默认关闭'''
-    geetest_url: Optional[str]
+    geetest_url: Optional[str] = None
     '''极验Geetest人机验证打码接口URL'''
     geetest_params: Optional[Dict[str, Any]] = None
     '''极验Geetest人机验证打码API发送的参数（除gt，challenge外）'''
@@ -104,7 +107,8 @@ class Preference(BaseModel):
     qrcode_wait_time: float = 120
     """等待米游社登录二维码扫描的最长时间（单位：秒）"""
 
-    @validator("log_path", allow_reuse=True)
+    @field_validator("log_path")
+    @classmethod
     def _(cls, v: Optional[Path]):
         absolute_path = v.absolute()
         if not os.path.exists(absolute_path) or not os.path.isfile(absolute_path):
@@ -128,7 +132,7 @@ class Preference(BaseModel):
         return start_time <= (now_hour * 60 + now_minute) % (24 * 60) <= end_time
 
 
-class GoodListImageConfig(BaseModel):
+class GoodListImageConfig(MystoolModel):
     """
     商品列表输出图片设置
     """
@@ -157,7 +161,7 @@ class GoodListImageConfig(BaseModel):
     '''是否使用多进程生成图片（如果生成图片时崩溃，可尝试关闭此选项）'''
 
 
-class SaltConfig(BaseModel):
+class SaltConfig(MystoolModel):
     """
     生成Headers - DS所用salt值，非必要请勿修改
     """
@@ -174,11 +178,8 @@ class SaltConfig(BaseModel):
     SALT_BBS: str = "b0EofkfMKq2saWV9fwux18J5vzcFTlex"
     '''BBS App 接口专用createVerification/verifyVerification'''
 
-    class Config(Preference.Config):
-        pass
 
-
-class DeviceConfig(BaseModel):
+class DeviceConfig(MystoolModel):
     """
     设备信息
     Headers所用的各种数据，非必要请勿修改
@@ -233,30 +234,36 @@ class DeviceConfig(BaseModel):
     UA_PLATFORM: str = "\"macOS\""
     '''Headers所用的 sec-ch-ua-platform'''
 
-    class Config(Preference.Config):
-        pass
+
+class PluginConfig(MystoolModel):
+    preference: Preference = Field(default_factory=Preference)
+    good_list_image_config: GoodListImageConfig = Field(default_factory=GoodListImageConfig)
 
 
-class PluginConfig(BaseSettings):
-    preference = Preference()
-    good_list_image_config = GoodListImageConfig()
+class PluginEnv(MystoolModel):
+    salt_config: SaltConfig = Field(default_factory=SaltConfig)
+    device_config: DeviceConfig = Field(default_factory=DeviceConfig)
 
 
-class PluginEnv(BaseSettings):
-    salt_config = SaltConfig()
-    device_config = DeviceConfig()
-
-    class Config(BaseSettings.Config):
-        env_prefix = "mystool_"
-        env_file = '.env'
+def _load_plugin_env() -> PluginEnv:
+    """
+    从环境变量和 NoneBot 项目目录下的 .env 文件读取 ``MYSTOOL_SALT_CONFIG``、``MYSTOOL_DEVICE_CONFIG``（JSON 格式），
+    环境变量优先，变量名不区分大小写
+    """
+    env = {k.lower(): v for k, v in {**dotenv_values(".env"), **os.environ}.items() if v}
+    values = {}
+    for field in ("salt_config", "device_config"):
+        if raw := env.get(f"mystool_{field}"):
+            values[field] = json.loads(raw)
+    return type_validate_python(PluginEnv, values)
 
 
 if plugin_config_path.exists() and plugin_config_path.is_file():
-    plugin_config = PluginConfig.parse_file(plugin_config_path)
+    plugin_config = type_validate_json(PluginConfig, plugin_config_path.read_text(encoding="utf-8"))
 else:
     plugin_config = PluginConfig()
     try:
-        str_data = plugin_config.json(indent=4)
+        str_data = model_dump_json(plugin_config, indent=4)
         plugin_config_path.parent.mkdir(parents=True, exist_ok=True)
         with open(plugin_config_path, "w", encoding="utf-8") as f:
             f.write(str_data)
@@ -274,4 +281,4 @@ else:
 #     plugin.metadata.config = plugin_config
 
 
-plugin_env = PluginEnv()
+plugin_env = _load_plugin_env()

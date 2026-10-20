@@ -3,6 +3,7 @@ from typing import List, Optional, Tuple, Type, Dict
 
 import httpx
 import tenacity
+from nonebot.compat import type_validate_python
 
 from ..api.common import ApiResultHandler, is_incorrect_return, create_verification, \
     verify_verification
@@ -131,7 +132,7 @@ class BaseMission:
                             headers=headers,
                             json=content,
                             timeout=plugin_config.preference.timeout,
-                            cookies=self.account.cookies.dict(v2_stoken=True, cookie_type=True)
+                            cookies=self.account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                         )
                     api_result = ApiResultHandler(res.json())
                     if api_result.login_expired:
@@ -241,7 +242,7 @@ class BaseMission:
                                     URL_READ.format(post_id),
                                     headers=self.headers,
                                     timeout=plugin_config.preference.timeout,
-                                    cookies=self.account.cookies.dict(v2_stoken=True, cookie_type=True)
+                                    cookies=self.account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                                 )
                             api_result = ApiResultHandler(res.json())
                             if api_result.login_expired:
@@ -302,7 +303,7 @@ class BaseMission:
                                     URL_LIKE, headers=headers,
                                     json={'is_cancel': False, 'post_id': post_id},
                                     timeout=plugin_config.preference.timeout,
-                                    cookies=self.account.cookies.dict(v2_stoken=True, cookie_type=True)
+                                    cookies=self.account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                                 )
                             api_result = ApiResultHandler(res.json())
                             if api_result.login_expired:
@@ -356,7 +357,7 @@ class BaseMission:
                             URL_SHARE.format(posts[0]),
                             headers=headers,
                             timeout=plugin_config.preference.timeout,
-                            cookies=self.account.cookies.dict(v2_stoken=True, cookie_type=True)
+                            cookies=self.account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                         )
                     api_result = ApiResultHandler(res.json())
                     if api_result.login_expired:
@@ -471,7 +472,7 @@ async def get_missions(account: UserAccount, retry: bool = True) -> Tuple[BaseAp
             with attempt:
                 async with httpx.AsyncClient() as client:
                     res = await client.get(URL_MISSION, headers=HEADERS_MISSION,
-                                           cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                           cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                            timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:
@@ -481,7 +482,7 @@ async def get_missions(account: UserAccount, retry: bool = True) -> Tuple[BaseAp
                     return BaseApiStatus(login_expired=True), None
                 mission_list: List[MissionData] = []
                 for mission in api_result.data["missions"]:
-                    mission_list.append(MissionData.parse_obj(mission))
+                    mission_list.append(type_validate_python(MissionData, mission))
                 return BaseApiStatus(success=True), mission_list
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
@@ -508,7 +509,7 @@ async def get_missions_state(account: UserAccount, retry: bool = True) -> Tuple[
             with attempt:
                 async with httpx.AsyncClient() as client:
                     res = await client.get(URL_MISSION_STATE, headers=HEADERS_MISSION,
-                                           cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                           cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                            timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:

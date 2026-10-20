@@ -5,11 +5,13 @@ from typing import Union, Optional, Any, Dict, TYPE_CHECKING, AbstractSet, \
 from uuid import UUID, uuid4
 
 from httpx import Cookies
+from nonebot.compat import PYDANTIC_V2, field_validator, model_dump, type_validate_python
 from nonebot.log import logger
-from pydantic import BaseModel, ValidationError, validator, Field
+from pydantic import ValidationError, Field
 
 from .._version import __version__
-from ..model.common import data_path, BaseModelWithSetter, Address, BaseModelWithUpdate, Good, GameRecord
+from ..model.common import data_path, BaseModelWithSetter, Address, BaseModelWithUpdate, Good, GameRecord, \
+    MystoolModel, model_dump_json
 
 if TYPE_CHECKING:
     IntStr = Union[int, str]
@@ -62,17 +64,17 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
     >>> assert bbs_cookies.stoken_v2 == "v2_abcd1234=="
     >>> assert bbs_cookies.stoken_v1 == "abcd1234"
 
-    # 检查 .dict 方法能否生成包含 stoken_2 类型的 stoken 的字典
+    # 检查 .to_dict 方法能否生成包含 stoken_2 类型的 stoken 的字典
 
     >>> bbs_cookies = BBSCookies()
     >>> bbs_cookies.stoken_v1 = "abcd1234"
     >>> bbs_cookies.stoken_v2 = "v2_abcd1234=="
-    >>> assert bbs_cookies.dict(v2_stoken=True)["stoken"] == "v2_abcd1234=="
+    >>> assert bbs_cookies.to_dict(v2_stoken=True)["stoken"] == "v2_abcd1234=="
 
     # 检查是否有多余的字段
 
     >>> bbs_cookies = BBSCookies(stuid="123")
-    >>> assert all(bbs_cookies.dict())
+    >>> assert all(bbs_cookies.to_dict())
     >>> assert all(map(lambda x: x not in bbs_cookies, ["stoken_v1", "stoken_v2"]))
 
     # 测试 update 方法
@@ -88,25 +90,24 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
     >>> assert bbs_cookies.stuid == "456"
     >>> assert bbs_cookies.stoken == "abc"
     """
-    stuid: Optional[str]
+    stuid: Optional[str] = None
     """米游社UID"""
-    ltuid: Optional[str]
+    ltuid: Optional[str] = None
     """米游社UID"""
-    account_id: Optional[str]
+    account_id: Optional[str] = None
     """米游社UID"""
-    login_uid: Optional[str]
+    login_uid: Optional[str] = None
     """米游社UID"""
 
-    stoken_v1: Optional[str]
+    stoken_v1: Optional[str] = None
     """保存stoken_v1，方便后续使用"""
-    stoken_v2: Optional[str]
+    stoken_v2: Optional[str] = None
     """保存stoken_v2，方便后续使用"""
 
-    cookie_token: Optional[str]
-    login_ticket: Optional[str]
-    ltoken: Optional[str]
-    mid: Optional[str]
-
+    cookie_token: Optional[str] = None
+    login_ticket: Optional[str] = None
+    ltoken: Optional[str] = None
+    mid: Optional[str] = None
     def __init__(self, **data: Any):
         super().__init__(**data)
         stoken = data.get("stoken")
@@ -170,13 +171,7 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
             cookies.pop("bbs_uid", None)
         return super().update(cookies)
 
-    def dict(self, *,
-             include: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
-             exclude: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
-             by_alias: bool = False,
-             skip_defaults: Optional[bool] = None, exclude_unset: bool = False, exclude_defaults: bool = False,
-             exclude_none: bool = False, v2_stoken: bool = False,
-             cookie_type: bool = False) -> 'DictStrAny':
+    def to_dict(self, v2_stoken: bool = False, cookie_type: bool = False) -> 'DictStrAny':
         """
         获取Cookies字典
 
@@ -185,9 +180,7 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
         """
         # 保证 stuid, ltuid 等字段存在
         self.bbs_uid = self.bbs_uid
-        cookies_dict = super().dict(include=include, exclude=exclude, by_alias=by_alias, skip_defaults=skip_defaults,
-                                    exclude_unset=exclude_unset, exclude_defaults=exclude_defaults,
-                                    exclude_none=exclude_none)
+        cookies_dict = model_dump(self)
         if v2_stoken and self.stoken_v2:
             cookies_dict["stoken"] = self.stoken_v2
         else:
@@ -221,18 +214,18 @@ class UserAccount(BaseModelWithSetter):
     >>> user_account.bbs_uid = "123"
     >>> assert user_account.bbs_uid == "123"
     """
-    phone_number: Optional[str]
+    phone_number: Optional[str] = None
     """手机号"""
     cookies: BBSCookies
     """Cookies"""
-    address: Optional[Address]
+    address: Optional[Address] = None
     """收货地址"""
 
     device_id_ios: str
     """iOS设备用 deviceID"""
     device_id_android: str
     """安卓设备用 deviceID"""
-    device_fp: Optional[str]
+    device_fp: Optional[str] = None
     """iOS设备用 deviceFp"""
     enable_mission: bool = True
     '''是否开启米游币任务计划'''
@@ -290,18 +283,18 @@ class UserAccount(BaseModelWithSetter):
         return f"{self.bbs_uid}({blur_phone(self.phone_number)})" if self.phone_number else self.bbs_uid
 
 
-class ExchangePlan(BaseModel):
+class ExchangePlan(MystoolModel):
     """
     兑换计划数据类
     """
 
     good: Good
     """商品"""
-    address: Optional[Address]
+    address: Optional[Address] = None
     """地址ID"""
     account: UserAccount
     """米游社账号"""
-    game_record: Optional[GameRecord]
+    game_record: Optional[GameRecord] = None
     """商品对应的游戏的玩家账号"""
 
     def __hash__(self):
@@ -321,29 +314,33 @@ class ExchangePlan(BaseModel):
         def __hash__(self):
             return self._hash
 
-    def dict(
-            self,
-            *,
-            include: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
-            exclude: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
-            by_alias: bool = False,
-            skip_defaults: Optional[bool] = None,
-            exclude_unset: bool = False,
-            exclude_defaults: bool = False,
-            exclude_none: bool = False,
-    ) -> 'DictStrAny':
-        """
-        重写 dict 方法，使其返回的 dict 可以被 hash
-        """
-        normal_dict = super().dict(include=include, exclude=exclude, by_alias=by_alias, skip_defaults=skip_defaults,
-                                   exclude_unset=exclude_unset, exclude_defaults=exclude_defaults,
-                                   exclude_none=exclude_none)
-        hashable_dict = ExchangePlan.CustomDict(normal_dict)
-        hashable_dict._hash = hash(self)
-        return hashable_dict
+    if not PYDANTIC_V2:
+        def dict(
+                self,
+                *,
+                include: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
+                exclude: Optional[Union['AbstractSetIntStr', 'MappingIntStrAny']] = None,
+                by_alias: bool = False,
+                skip_defaults: Optional[bool] = None,
+                exclude_unset: bool = False,
+                exclude_defaults: bool = False,
+                exclude_none: bool = False,
+        ) -> 'DictStrAny':
+            """
+            重写 dict 方法，使其返回的 dict 可以被 hash
+
+            Pydantic v1 序列化 ``Set[ExchangePlan]`` 时会把每个元素转成 dict 再放进 set，需要可 hash；
+            v2 直接序列化为列表，不需要这个重写。
+            """
+            normal_dict = super().dict(include=include, exclude=exclude, by_alias=by_alias,
+                                       skip_defaults=skip_defaults, exclude_unset=exclude_unset,
+                                       exclude_defaults=exclude_defaults, exclude_none=exclude_none)
+            hashable_dict = ExchangePlan.CustomDict(normal_dict)
+            hashable_dict._hash = hash(self)
+            return hashable_dict
 
 
-class ExchangeResult(BaseModel):
+class ExchangeResult(MystoolModel):
     """
     兑换结果数据类
     """
@@ -378,7 +375,7 @@ class UserData(BaseModelWithSetter):
     """
     enable_notice: bool = True
     """是否开启通知"""
-    geetest_url: Optional[str]
+    geetest_url: Optional[str] = None
     '''极验Geetest人机验证打码接口URL'''
     geetest_params: Optional[Dict[str, Any]] = None
     '''极验Geetest人机验证打码API发送的参数（除gt，challenge外）'''
@@ -393,15 +390,17 @@ class UserData(BaseModelWithSetter):
     accounts: Dict[str, UserAccount] = {}
     """储存一些已绑定的账号数据"""
 
-    @validator("uuid")
+    @field_validator("uuid")
+    @classmethod
     def uuid_validator(cls, v):
         """
         验证UUID是否为合法的UUIDv4
 
         :raises ValueError: UUID格式错误，不是合法的UUIDv4
         """
-        if v is None and not uuid4_validate(v):
+        if v is not None and not uuid4_validate(v):
             raise ValueError("UUID格式错误，不是合法的UUIDv4")
+        return v
 
     def __init__(self, **data: Any):
         global _new_uuid_in_init
@@ -410,7 +409,7 @@ class UserData(BaseModelWithSetter):
         exchange_plans = self.exchange_plans
         self.exchange_plans = set()
         for plan in exchange_plans:
-            plan = ExchangePlan.parse_obj(plan)
+            plan = type_validate_python(ExchangePlan, plan)
             self.exchange_plans.add(plan)
 
         if self.uuid is None:
@@ -429,7 +428,7 @@ class UserData(BaseModelWithSetter):
         return hash(self.uuid)
 
 
-class PluginData(BaseModel):
+class PluginData(MystoolModel):
     version: str = __version__
     """创建插件数据文件时的版本号"""
     user_bind: Optional[Dict[str, str]] = {}
@@ -465,9 +464,6 @@ class PluginData(BaseModel):
         super().__init__(**data)
         self.do_user_bind(write=True)
 
-    class Config:
-        json_encoders = UserAccount.Config.json_encoders
-
 
 class PluginDataManager:
     plugin_data: Optional[PluginData] = None
@@ -480,10 +476,10 @@ class PluginDataManager:
         """
         if plugin_data_path.exists() and plugin_data_path.is_file():
             try:
-                with open(plugin_data_path, "r") as f:
+                with open(plugin_data_path, "r", encoding="utf-8") as f:
                     plugin_data_dict = json.load(f)
                 # 读取完整的插件数据
-                cls.plugin_data = PluginData.parse_obj(plugin_data_dict)
+                cls.plugin_data = type_validate_python(PluginData, plugin_data_dict)
             except (ValidationError, JSONDecodeError):
                 logger.exception(f"读取插件数据文件失败，请检查插件数据文件 {plugin_data_path} 格式是否正确")
                 raise
@@ -494,7 +490,7 @@ class PluginDataManager:
         else:
             cls.plugin_data = PluginData()
             try:
-                str_data = cls.plugin_data.json(indent=4)
+                str_data = model_dump_json(cls.plugin_data, indent=4)
                 plugin_data_path.parent.mkdir(parents=True, exist_ok=True)
                 with open(plugin_data_path, "w", encoding="utf-8") as f:
                     f.write(str_data)
@@ -512,7 +508,7 @@ class PluginDataManager:
         :return: 是否成功
         """
         try:
-            str_data = cls.plugin_data.json(indent=4)
+            str_data = model_dump_json(cls.plugin_data, indent=4)
         except (AttributeError, TypeError, ValueError):
             logger.exception("数据对象序列化失败，可能是数据类型错误")
             return False

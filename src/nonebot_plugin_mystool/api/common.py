@@ -1,18 +1,20 @@
 import json
 import time
+from functools import partial
 from typing import List, Optional, Tuple, Dict, Any, Union, Type
 from urllib.parse import urlencode, urlparse, parse_qs
 
 import httpx
 import tenacity
-from pydantic import ValidationError, BaseModel
+from nonebot.compat import type_validate_python, model_dump
+from pydantic import ValidationError
 from requests.utils import dict_from_cookiejar
 
 from ..model import GameRecord, GameInfo, Good, Address, BaseApiStatus, MmtData, GeetestResult, \
     GetCookieStatus, \
     CreateMobileCaptchaStatus, GetGoodDetailStatus, ExchangeStatus, GeetestResultV4, GenshinNote, GenshinNoteStatus, \
     GetFpStatus, StarRailNoteStatus, StarRailNote, UserAccount, BBSCookies, ExchangePlan, ExchangeResult, plugin_env, \
-    plugin_config, QueryGameTokenQrCodeStatus
+    plugin_config, QueryGameTokenQrCodeStatus, MystoolModel
 from ..utils import generate_device_id, logger, generate_ds, \
     get_async_retry, generate_seed_id, generate_fp_locally
 
@@ -343,17 +345,17 @@ def is_incorrect_return(exception: Exception, *addition_exceptions: Type[Excepti
     return isinstance(exception, exceptions) or isinstance(exception.__cause__, exceptions)
 
 
-class ApiResultHandler(BaseModel):
+class ApiResultHandler(MystoolModel):
     """
     API返回的数据处理器
     """
     content: Dict[str, Any]
     """API返回的JSON对象序列化以后的Dict对象"""
-    data: Optional[Dict[str, Any]]
+    data: Optional[Dict[str, Any]] = None
     """API返回的数据体"""
-    message: Optional[str]
+    message: Optional[str] = None
     """API返回的消息内容"""
-    retcode: Optional[int]
+    retcode: Optional[int] = None
     """API返回的状态码"""
 
     def __init__(self, content: Dict[str, Any]):
@@ -417,7 +419,7 @@ async def get_game_record(account: UserAccount, retry: bool = True) -> Tuple[Bas
             with attempt:
                 async with httpx.AsyncClient() as client:
                     res = await client.get(URL_GAME_RECORD.format(account.bbs_uid), headers=HEADERS_GAME_RECORD,
-                                           cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                           cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                            timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:
@@ -426,7 +428,7 @@ async def get_game_record(account: UserAccount, retry: bool = True) -> Tuple[Bas
                     logger.debug(f"网络请求返回: {res.text}")
                     return BaseApiStatus(login_expired=True), None
                 return BaseApiStatus(success=True), list(
-                    map(GameRecord.parse_obj, api_result.data["list"]))
+                    map(partial(type_validate_python, GameRecord), api_result.data["list"]))
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
             logger.exception("获取用户游戏数据(GameRecord) - 服务器没有正确返回")
@@ -452,7 +454,7 @@ async def get_game_list(retry: bool = True) -> Tuple[BaseApiStatus, Optional[Lis
                     res = await client.get(URL_GAME_LIST, headers=headers, timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 return BaseApiStatus(success=True), list(
-                    map(GameInfo.parse_obj, api_result.data["list"]))
+                    map(partial(type_validate_python, GameInfo), api_result.data["list"]))
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
             logger.exception("获取游戏信息(GameInfo) - 服务器没有正确返回")
@@ -475,7 +477,7 @@ async def get_user_myb(account: UserAccount, retry: bool = True) -> Tuple[BaseAp
             with attempt:
                 async with httpx.AsyncClient() as client:
                     res = await client.get(URL_MYB, headers=HEADERS_MYB,
-                                           cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                           cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                            timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:
@@ -517,7 +519,7 @@ async def device_login(account: UserAccount, retry: bool = True):
                 headers["DS"] = generate_ds(data)
                 async with httpx.AsyncClient() as client:
                     res = await client.post(URL_DEVICE_LOGIN, headers=headers, json=data,
-                                            cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                            cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                             timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:
@@ -562,7 +564,7 @@ async def device_save(account: UserAccount, retry: bool = True):
                 headers["DS"] = generate_ds(data)
                 async with httpx.AsyncClient() as client:
                     res = await client.post(URL_DEVICE_SAVE, headers=headers, json=data,
-                                            cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                            cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                             timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
                 if api_result.login_expired:
@@ -605,7 +607,7 @@ async def get_good_detail(good: Union[Good, str], retry: bool = True) -> Tuple[G
                 if isinstance(good, Good):
                     return GetGoodDetailStatus(success=True), good.update(api_result.data)
                 else:
-                    return GetGoodDetailStatus(success=True), Good.parse_obj(api_result.data)
+                    return GetGoodDetailStatus(success=True), type_validate_python(Good, api_result.data)
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
             logger.exception(f"米游币商品兑换 - 获取商品详细信息: 服务器没有正确返回")
@@ -665,7 +667,7 @@ async def get_good_list(game: str = "", retry: bool = True) -> Tuple[
                                                                 game=game), headers=HEADERS_GOOD_LIST,
                                            timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
-                goods = map(Good.parse_obj, api_result.data["list"])
+                goods = map(partial(type_validate_python, Good), api_result.data["list"])
                 # 判断是否已经读完所有商品
                 if not goods:
                     break
@@ -699,7 +701,7 @@ async def get_address(account: UserAccount, retry: bool = True) -> Tuple[BaseApi
                 async with httpx.AsyncClient() as client:
                     res = await client.get(URL_ADDRESS.format(
                         round(time.time() * 1000)), headers=headers,
-                        cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                        cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                         timeout=plugin_config.preference.timeout)
                     api_result = ApiResultHandler(res.json())
                     if api_result.login_expired:
@@ -707,7 +709,7 @@ async def get_address(account: UserAccount, retry: bool = True) -> Tuple[BaseApi
                             f"获取地址数据 - 用户 {account.display_name} 登录失效")
                         logger.debug(f"网络请求返回: {res.text}")
                         return BaseApiStatus(login_expired=True), None
-                address_list = list(map(Address.parse_obj, api_result.data["list"]))
+                address_list = list(map(partial(type_validate_python, Address), api_result.data["list"]))
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
             logger.exception("获取地址数据 - 服务器没有正确返回")
@@ -813,7 +815,7 @@ async def create_mmt(client: Optional[httpx.AsyncClient] = None,
                     async with httpx.AsyncClient() as client:
                         res = await request()
                 api_result = ApiResultHandler(res.json())
-                return BaseApiStatus(success=True), MmtData.parse_obj(api_result.data["mmt_data"]), device_id, client
+                return BaseApiStatus(success=True), type_validate_python(MmtData, api_result.data["mmt_data"]), device_id, client
     except tenacity.RetryError as e:
         if client:
             await client.aclose()
@@ -851,7 +853,7 @@ async def create_mobile_captcha(phone_number: str,
         content = {
             "action_type": "login",
             "mmt_key": mmt_data.mmt_key,
-            "geetest_v4_data": geetest_result.dict(skip_defaults=True),
+            "geetest_v4_data": model_dump(geetest_result, exclude_unset=True),
             "mobile": phone_number,
             "t": str(round(time.time() * 1000))
         }
@@ -967,7 +969,7 @@ async def get_login_ticket_by_captcha(phone_number: str,
                         res = await request()
                 api_result = ApiResultHandler(res.json())
                 if api_result.success:
-                    cookies = BBSCookies.parse_obj(dict_from_cookiejar(
+                    cookies = type_validate_python(BBSCookies, dict_from_cookiejar(
                         res.cookies.jar))
                     if not cookies.login_ticket:
                         return GetCookieStatus(missing_login_ticket=True), None
@@ -1068,7 +1070,7 @@ async def get_cookie_token_by_captcha(phone_number: str, captcha: int, retry: bo
                     logger.info(f"登录米哈游账号 - 验证码错误")
                     return GetCookieStatus(incorrect_captcha=True), None
                 else:
-                    cookies = BBSCookies.parse_obj(dict_from_cookiejar(res.cookies.jar))
+                    cookies = type_validate_python(BBSCookies, dict_from_cookiejar(res.cookies.jar))
                     if not cookies.cookie_token:
                         return GetCookieStatus(missing_cookie_token=True), None
                     elif not cookies.bbs_uid:
@@ -1120,7 +1122,7 @@ async def get_login_ticket_by_password(account: str, password: str, mmt_data: Mm
                         headers=headers,
                         timeout=plugin_config.preference.timeout
                     )
-                cookies = BBSCookies.parse_obj(dict_from_cookiejar(res.cookies.jar))
+                cookies = type_validate_python(BBSCookies, dict_from_cookiejar(res.cookies.jar))
                 api_result = ApiResultHandler(res.json())
                 if api_result.success:
                     return GetCookieStatus(success=True), cookies
@@ -1162,7 +1164,7 @@ async def get_cookie_token_by_stoken(cookies: BBSCookies, device_id: str = None,
                 async with httpx.AsyncClient() as client:
                     res = await client.get(
                         URL_COOKIE_TOKEN_BY_STOKEN,
-                        cookies=cookies.dict(v2_stoken=True, cookie_type=True),
+                        cookies=cookies.to_dict(v2_stoken=True, cookie_type=True),
                         headers=headers,
                         timeout=plugin_config.preference.timeout
                     )
@@ -1271,7 +1273,7 @@ async def get_ltoken_by_stoken(cookies: BBSCookies, device_id: str = None, retry
                 async with httpx.AsyncClient() as client:
                     res = await client.get(
                         URL_LTOKEN_BY_STOKEN,
-                        cookies=cookies.dict(v2_stoken=True, cookie_type=True),
+                        cookies=cookies.to_dict(v2_stoken=True, cookie_type=True),
                         headers=headers,
                         timeout=plugin_config.preference.timeout
                     )
@@ -1382,7 +1384,7 @@ async def good_exchange(plan: ExchangePlan) -> Tuple[ExchangeStatus, Optional[Ex
         async with httpx.AsyncClient() as client:
             res = await client.post(
                 URL_EXCHANGE, headers=headers, json=content,
-                cookies=plan.account.cookies.dict(cookie_type=True),
+                cookies=plan.account.cookies.to_dict(cookie_type=True),
                 timeout=plugin_config.preference.timeout)
         api_result = ApiResultHandler(res.json())
         if api_result.login_expired:
@@ -1441,7 +1443,7 @@ def good_exchange_sync(plan: ExchangePlan) -> Tuple[ExchangeStatus, Optional[Exc
         with httpx.Client() as client:
             res = client.post(
                 URL_EXCHANGE, headers=headers, json=content,
-                cookies=plan.account.cookies.dict(cookie_type=True),
+                cookies=plan.account.cookies.to_dict(cookie_type=True),
                 timeout=plugin_config.preference.timeout)
         api_result = ApiResultHandler(res.json())
         if api_result.login_expired:
@@ -1509,7 +1511,7 @@ async def genshin_note(account: UserAccount) -> Tuple[
                             res = await client.get(
                                 URL_GENSHEN_NOTE_BBS,
                                 headers=headers,
-                                cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                 params=params,
                                 timeout=plugin_config.preference.timeout
                             )
@@ -1535,13 +1537,13 @@ async def genshin_note(account: UserAccount) -> Tuple[
                                 res = await client.get(
                                     URL_GENSHEN_NOTE_WIDGET,
                                     headers=headers,
-                                    cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                                    cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                     timeout=plugin_config.preference.timeout
                                 )
                             api_result = ApiResultHandler(res.json())
                             return GenshinNoteStatus(success=True), \
-                                GenshinNote.parse_obj(api_result.data)
-                        return GenshinNoteStatus(success=True), GenshinNote.parse_obj(api_result.data)
+                                type_validate_python(GenshinNote, api_result.data)
+                        return GenshinNoteStatus(success=True), type_validate_python(GenshinNote, api_result.data)
             except tenacity.RetryError as e:
                 if is_incorrect_return(e):
                     logger.exception(f"原神实时便笺: 服务器没有正确返回")
@@ -1586,7 +1588,7 @@ async def starrail_note(account: UserAccount) -> Tuple[
                     with attempt:
                         headers["DS"] = generate_ds(data={})
                         async with httpx.AsyncClient() as client:
-                            cookies = account.cookies.dict(v2_stoken=True, cookie_type=True)
+                            cookies = account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                             res = await client.get(url, headers=headers,
                                                    cookies=cookies,
                                                    timeout=plugin_config.preference.timeout)
@@ -1605,7 +1607,7 @@ async def starrail_note(account: UserAccount) -> Tuple[
                             logger.info(
                                 f"崩铁实时便笺: 用户 {account.display_name} 可能被验证码阻拦")
                             logger.debug(f"网络请求返回: {res.text}")
-                        return StarRailNoteStatus(success=True), StarRailNote.parse_obj(api_result.data)
+                        return StarRailNoteStatus(success=True), type_validate_python(StarRailNote, api_result.data)
             except tenacity.RetryError as e:
                 if is_incorrect_return(e):
                     logger.exception("崩铁实时便笺: 服务器没有正确返回")
@@ -1641,11 +1643,11 @@ async def create_verification(
                     res = await client.get(
                         URL_CREATE_VERIFICATION,
                         headers=headers,
-                        cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                        cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                         timeout=plugin_config.preference.timeout
                     )
                 api_result = ApiResultHandler(res.json())
-                return BaseApiStatus(success=True), MmtData.parse_obj(api_result.data)
+                return BaseApiStatus(success=True), type_validate_python(MmtData, api_result.data)
     except tenacity.RetryError as e:
         if is_incorrect_return(e):
             logger.exception("创建人机验证任务(create_verification) - 服务器没有正确返回")
@@ -1688,7 +1690,7 @@ async def verify_verification(
                     res = await client.post(
                         URL_VERIFY_VERIFICATION,
                         headers=headers,
-                        cookies=account.cookies.dict(v2_stoken=True, cookie_type=True),
+                        cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                         json=content,
                         timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())

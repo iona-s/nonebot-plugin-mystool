@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Optional, Literal, NamedTuple, no_type_check, Union, Dict, Any, TypeVar, Tuple
 
 import pytz
+from nonebot.compat import PYDANTIC_V2, ConfigDict, model_dump, model_fields
 from pydantic import BaseModel
 
-__all__ = ["root_path", "data_path", "BaseModelWithSetter", "BaseModelWithUpdate", "Good", "GameRecord", "GameInfo",
+__all__ = ["root_path", "data_path", "MystoolModel", "model_dump_json", "BaseModelWithSetter", "BaseModelWithUpdate",
+           "Good", "GameRecord", "GameInfo",
            "Address", "MmtData",
            "Award", "GameSignInfo", "MissionData", "MissionState", "GenshinNote", "StarRailNote", "GenshinNoteNotice",
            "StarRailNoteNotice", "BaseApiStatus", "CreateMobileCaptchaStatus", "GetCookieStatus", "GetGoodDetailStatus",
@@ -21,12 +23,32 @@ root_path = Path(__name__).parent.absolute()
 data_path = root_path / "data" / "nonebot-plugin-mystool"
 '''插件数据保存目录'''
 
+_T = TypeVar("_T", bound=BaseModel)
 
-class BaseModelWithSetter(BaseModel):
+
+class MystoolModel(BaseModel):
+    """
+    插件内所有数据模型的基类，同时兼容 Pydantic v1 和 v2
+
+    米游社 API 经常把 ID 之类的字段以数字形式返回，Pydantic v1 会自动转为 str，
+    v2 默认不会，因此在 v2 下开启 ``coerce_numbers_to_str`` 保持原有行为。
+    """
+    if PYDANTIC_V2:
+        model_config = ConfigDict(coerce_numbers_to_str=True)
+
+
+def model_dump_json(model: BaseModel, indent: Optional[int] = None) -> str:
+    """兼容 Pydantic v1 / v2 的 JSON 序列化"""
+    if PYDANTIC_V2:
+        return model.model_dump_json(indent=indent)
+    return model.json(indent=indent)
+
+
+class BaseModelWithSetter(MystoolModel):
     """
     可以使用@property.setter的BaseModel
 
-    目前pydantic 1.10.7 无法使用@property.setter
+    Pydantic v1 无法直接使用@property.setter（v2 已原生支持）
     issue: https://github.com/pydantic/pydantic/issues/1577#issuecomment-790506164
     """
 
@@ -47,11 +69,10 @@ class BaseModelWithSetter(BaseModel):
                 raise e
 
 
-class BaseModelWithUpdate(BaseModel):
+class BaseModelWithUpdate(MystoolModel):
     """
     可以使用update方法的BaseModel
     """
-    _T = TypeVar("_T", bound=BaseModel)
 
     @abstractmethod
     def update(self, obj: Union[_T, Dict[str, Any]]) -> _T:
@@ -62,8 +83,9 @@ class BaseModelWithUpdate(BaseModel):
         :raise TypeError
         """
         if isinstance(obj, type(self)):
-            obj = obj.dict()
-        items = filter(lambda x: x[0] in self.__fields__, obj.items())
+            obj = model_dump(obj)
+        field_names = {field.name for field in model_fields(type(self))}
+        items = filter(lambda x: x[0] in field_names, obj.items())
         for k, v in items:
             setattr(self, k, v)
         return self
@@ -75,30 +97,30 @@ class Good(BaseModelWithUpdate):
     """
     type: int
     """为 1 时商品只有在指定时间开放兑换；为 0 时商品任何时间均可兑换"""
-    next_time: Optional[int]
+    next_time: Optional[int] = None
     """为 0 表示任何时间均可兑换或兑换已结束"""
-    status: Optional[Literal["online", "not_in_sell"]]
-    sale_start_time: Optional[int]
-    time_by_detail: Optional[int]
-    next_num: Optional[int]
+    status: Optional[Literal["online", "not_in_sell"]] = None
+    sale_start_time: Optional[int] = None
+    time_by_detail: Optional[int] = None
+    next_num: Optional[int] = None
     account_exchange_num: int
     """已经兑换次数"""
     account_cycle_limit: int
     """最多可兑换次数"""
     account_cycle_type: str
     """限购类型 Literal["forever", "month", "not_limit"]"""
-    game_biz: Optional[str]
+    game_biz: Optional[str] = None
     """商品对应的游戏区服（如 hk4e_cn）（单独查询一个商品时）"""
-    game: Optional[str]
+    game: Optional[str] = None
     """商品对应的游戏"""
-    unlimit: Optional[bool]
+    unlimit: Optional[bool] = None
     """是否为不限量商品"""
 
     # 以下为实际会用到的属性
 
-    name: Optional[str]
+    name: Optional[str] = None
     """商品名称（单独查询一个商品时）"""
-    goods_name: Optional[str]
+    goods_name: Optional[str] = None
     """商品名称（查询商品列表时）"""
 
     goods_id: str
@@ -217,7 +239,7 @@ class Good(BaseModelWithUpdate):
         return self.name or self.goods_name
 
 
-class GameRecord(BaseModel):
+class GameRecord(MystoolModel):
     """
     用户游戏数据
     """
@@ -240,7 +262,7 @@ class GameRecord(BaseModel):
     """用户游戏昵称"""
 
 
-class GameInfo(BaseModel):
+class GameInfo(MystoolModel):
     """
     游戏信息数据
     """
@@ -268,7 +290,7 @@ class GameInfo(BaseModel):
     """游戏名称"""
 
 
-class Address(BaseModel):
+class Address(MystoolModel):
     """
     地址数据
     """
@@ -305,25 +327,25 @@ class Address(BaseModel):
         return self.connect_areacode + " " + self.connect_mobile
 
 
-class MmtData(BaseModel):
+class MmtData(MystoolModel):
     """
     短信验证码-人机验证任务申请-返回数据
     """
-    challenge: Optional[str]
-    gt: Optional[str]
+    challenge: Optional[str] = None
+    gt: Optional[str] = None
     """验证ID，即 极验文档 中的captchaId，极验后台申请得到"""
-    mmt_key: Optional[str]
+    mmt_key: Optional[str] = None
     """验证任务"""
-    new_captcha: Optional[bool]
+    new_captcha: Optional[bool] = None
     """宕机情况下使用"""
-    risk_type: Optional[str]
+    risk_type: Optional[str] = None
     """结合风控融合，指定验证形式"""
-    success: Optional[int]
-    use_v4: Optional[bool]
+    success: Optional[int] = None
+    use_v4: Optional[bool] = None
     """是否使用极验第四代 GT4"""
 
 
-class Award(BaseModel):
+class Award(MystoolModel):
     """
     签到奖励数据
     """
@@ -335,7 +357,7 @@ class Award(BaseModel):
     """物品数量"""
 
 
-class GameSignInfo(BaseModel):
+class GameSignInfo(MystoolModel):
     is_sign: bool
     """今日是否已经签到"""
     total_sign_day: int
@@ -344,7 +366,7 @@ class GameSignInfo(BaseModel):
     """漏签多少天"""
 
 
-class MissionData(BaseModel):
+class MissionData(MystoolModel):
     points: int
     """任务米游币奖励"""
     name: str
@@ -355,32 +377,32 @@ class MissionData(BaseModel):
     """任务完成的最多次数"""
 
 
-class MissionState(BaseModel):
+class MissionState(MystoolModel):
     current_myb: int
     """用户当前米游币数量"""
     state_dict: Dict[str, Tuple[MissionData, int]]
     """所有任务对应的完成进度 {mission_key, (MissionData, 当前进度)}"""
 
 
-class GenshinNote(BaseModel):
+class GenshinNote(MystoolModel):
     """
     原神实时便笺数据 (从米游社内相关页面API的返回数据初始化)
     """
-    current_resin: Optional[int]
+    current_resin: Optional[int] = None
     """当前树脂数量"""
-    finished_task_num: Optional[int]
+    finished_task_num: Optional[int] = None
     """每日委托完成数"""
-    current_expedition_num: Optional[int]
+    current_expedition_num: Optional[int] = None
     """探索派遣 进行中的数量"""
-    max_expedition_num: Optional[int]
+    max_expedition_num: Optional[int] = None
     """探索派遣 最多派遣数"""
-    current_home_coin: Optional[int]
+    current_home_coin: Optional[int] = None
     """洞天财瓮 未收取的宝钱数"""
-    max_home_coin: Optional[int]
+    max_home_coin: Optional[int] = None
     """洞天财瓮 最多可容纳宝钱数"""
-    transformer: Optional[Dict[str, Any]]
+    transformer: Optional[Dict[str, Any]] = None
     """参量质变仪相关数据"""
-    resin_recovery_time: Optional[int]
+    resin_recovery_time: Optional[int] = None
     """剩余树脂恢复时间"""
 
     @property
@@ -418,29 +440,29 @@ class GenshinNote(BaseModel):
             return None
 
 
-class StarRailNote(BaseModel):
+class StarRailNote(MystoolModel):
     """
     崩铁实时便笺数据 (从米游社内相关页面API的返回数据初始化)
     """
-    current_stamina: Optional[int]
+    current_stamina: Optional[int] = None
     """当前开拓力"""
-    max_stamina: Optional[int]
+    max_stamina: Optional[int] = None
     """最大开拓力"""
-    stamina_recover_time: Optional[int]
+    stamina_recover_time: Optional[int] = None
     """剩余体力恢复时间"""
-    current_train_score: Optional[int]
+    current_train_score: Optional[int] = None
     """当前每日实训值"""
-    max_train_score: Optional[int]
+    max_train_score: Optional[int] = None
     """最大每日实训值"""
-    current_rogue_score: Optional[int]
+    current_rogue_score: Optional[int] = None
     """当前模拟宇宙积分"""
-    max_rogue_score: Optional[int]
+    max_rogue_score: Optional[int] = None
     """最大模拟宇宙积分"""
-    accepted_expedition_num: Optional[int]
+    accepted_expedition_num: Optional[int] = None
     """已接受委托数量"""
-    total_expedition_num: Optional[int]
+    total_expedition_num: Optional[int] = None
     """最大委托数量"""
-    has_signed: Optional[bool]
+    has_signed: Optional[bool] = None
     """当天是否签到"""
 
     @property
@@ -485,21 +507,21 @@ class StarRailNoteNotice(StarRailNote):
     current_rogue_score: bool = False
 
 
-class BaseApiStatus(BaseModel):
+class BaseApiStatus(MystoolModel):
     """
     API返回结果基类
     """
-    success = False
+    success: bool = False
     """成功"""
-    network_error = False
+    network_error: bool = False
     """连接失败"""
-    incorrect_return = False
+    incorrect_return: bool = False
     """服务器返回数据不正确"""
-    login_expired = False
+    login_expired: bool = False
     """登录失效"""
-    need_verify = False
+    need_verify: bool = False
     """需要进行人机验证"""
-    invalid_ds = False
+    invalid_ds: bool = False
     """Headers DS无效"""
 
     def __bool__(self):
@@ -510,9 +532,9 @@ class BaseApiStatus(BaseModel):
         """
         返回错误类型
         """
-        for key, field in self.__fields__.items():
-            if field and key != "success":
-                return key
+        for field in model_fields(type(self)):
+            if field.name != "success" and getattr(self, field.name):
+                return field.name
         return None
 
 
@@ -520,13 +542,13 @@ class CreateMobileCaptchaStatus(BaseApiStatus):
     """
     发送短信验证码 返回结果
     """
-    incorrect_geetest = False
+    incorrect_geetest: bool = False
     """人机验证结果数据无效"""
-    not_registered = False
+    not_registered: bool = False
     """手机号码未注册"""
-    invalid_phone_number = False
+    invalid_phone_number: bool = False
     """手机号码无效"""
-    too_many_requests = False
+    too_many_requests: bool = False
     """发送过于频繁"""
 
 
@@ -534,21 +556,21 @@ class GetCookieStatus(BaseApiStatus):
     """
     获取Cookie 返回结果
     """
-    incorrect_captcha = False
+    incorrect_captcha: bool = False
     """验证码错误"""
-    missing_login_ticket = False
+    missing_login_ticket: bool = False
     """Cookies 缺少 login_ticket"""
-    missing_bbs_uid = False
+    missing_bbs_uid: bool = False
     """Cookies 缺少 bbs_uid (stuid, ltuid, ...)"""
-    missing_cookie_token = False
+    missing_cookie_token: bool = False
     """Cookies 缺少 cookie_token"""
-    missing_stoken = False
+    missing_stoken: bool = False
     """Cookies 缺少 stoken"""
     missing_stoken_v1 = False
     """Cookies 缺少 stoken_v1"""
     missing_stoken_v2 = False
     """Cookies 缺少 stoken_v2"""
-    missing_mid = False
+    missing_mid: bool = False
     """Cookies 缺少 mid"""
 
 
@@ -556,28 +578,28 @@ class GetGoodDetailStatus(BaseApiStatus):
     """
     获取商品详细信息 返回结果
     """
-    good_not_existed = False
+    good_not_existed: bool = False
 
 
 class ExchangeStatus(BaseApiStatus):
     """
     兑换操作 返回结果
     """
-    missing_stoken = False
+    missing_stoken: bool = False
     """商品为游戏内物品，但 Cookies 缺少 stoken"""
-    missing_mid = False
+    missing_mid: bool = False
     """商品为游戏内物品，但 stoken 为 'v2' 类型同时 Cookies 缺少 mid"""
-    missing_address = False
+    missing_address: bool = False
     """商品为实体物品，但未配置收货地址"""
-    missing_game_uid = False
+    missing_game_uid: bool = False
     """商品为游戏内物品，但未配置对应游戏的账号UID"""
-    unsupported_game = False
+    unsupported_game: bool = False
     """暂不支持兑换对应分区/游戏的商品"""
-    failed_getting_game_record = False
+    failed_getting_game_record: bool = False
     """获取用户 GameRecord 失败"""
-    init_required = False
+    init_required: bool = False
     """未进行兑换任务初始化"""
-    account_not_found = False
+    account_not_found: bool = False
     """账号不存在"""
 
 
@@ -585,9 +607,9 @@ class MissionStatus(BaseApiStatus):
     """
     米游币任务 返回结果
     """
-    failed_getting_post = False
+    failed_getting_post: bool = False
     """获取文章失败"""
-    already_signed = False
+    already_signed: bool = False
     """已经完成过签到"""
 
 
@@ -595,7 +617,7 @@ class GetFpStatus(BaseApiStatus):
     """
     兑换操作 返回结果
     """
-    invalid_arguments = False
+    invalid_arguments: bool = False
     """参数错误"""
 
 
@@ -603,9 +625,9 @@ class BoardStatus(BaseApiStatus):
     """
     实时便笺 返回结果
     """
-    game_record_failed = False
+    game_record_failed: bool = False
     """获取用户游戏数据失败"""
-    game_list_failed = False
+    game_list_failed: bool = False
     """获取游戏列表失败"""
 
 
@@ -613,7 +635,7 @@ class GenshinNoteStatus(BoardStatus):
     """
     原神实时便笺 返回结果
     """
-    no_genshin_account = False
+    no_genshin_account: bool = False
     """用户没有任何原神账户"""
 
 
@@ -621,7 +643,7 @@ class StarRailNoteStatus(BoardStatus):
     """
     星铁实时便笺 返回结果
     """
-    no_starrail_account = False
+    no_starrail_account: bool = False
     """用户没有任何星铁账户"""
 
 
@@ -629,11 +651,11 @@ class QueryGameTokenQrCodeStatus(BaseApiStatus):
     """
     星铁实时便笺 返回结果
     """
-    qrcode_expired = False
+    qrcode_expired: bool = False
     """二维码已过期"""
-    qrcode_init = False
+    qrcode_init: bool = False
     """二维码未扫描"""
-    qrcode_scanned = False
+    qrcode_scanned: bool = False
     """二维码已扫描但未确认"""
 
 
@@ -641,7 +663,7 @@ GeetestResult = NamedTuple("GeetestResult", validate=str, seccode=str)
 """人机验证结果数据"""
 
 
-class GeetestResultV4(BaseModel):
+class GeetestResultV4(MystoolModel):
     """
     GEETEST GT4 人机验证结果数据
     """
@@ -652,10 +674,10 @@ class GeetestResultV4(BaseModel):
     captcha_output: str
 
 
-class CommandUsage(BaseModel):
+class CommandUsage(MystoolModel):
     """
     插件命令用法信息
     """
-    name: Optional[str]
-    description: Optional[str]
-    usage: Optional[str]
+    name: Optional[str] = None
+    description: Optional[str] = None
+    usage: Optional[str] = None
