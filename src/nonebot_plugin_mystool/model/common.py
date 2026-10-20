@@ -566,9 +566,9 @@ class GetCookieStatus(BaseApiStatus):
     """Cookies 缺少 cookie_token"""
     missing_stoken: bool = False
     """Cookies 缺少 stoken"""
-    missing_stoken_v1 = False
+    missing_stoken_v1: bool = False
     """Cookies 缺少 stoken_v1"""
-    missing_stoken_v2 = False
+    missing_stoken_v2: bool = False
     """Cookies 缺少 stoken_v2"""
     missing_mid: bool = False
     """Cookies 缺少 mid"""
