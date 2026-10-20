@@ -63,7 +63,7 @@ def main() -> int:
     import nonebot
     import pydantic
 
-    nonebot.init()
+    nonebot.init(driver="~none")
     pkg = types.ModuleType("nonebot_plugin_mystool")
     pkg.__path__ = [str(SRC / "nonebot_plugin_mystool")]
     sys.modules["nonebot_plugin_mystool"] = pkg
