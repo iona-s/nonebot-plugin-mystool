@@ -9,7 +9,7 @@ from ..api.common import ApiResultHandler, is_incorrect_return, create_verificat
     verify_verification
 from ..model import BaseApiStatus, MissionStatus, MissionData, \
     MissionState, UserAccount, plugin_config, plugin_env, UserData
-from ..utils import logger, generate_ds, \
+from ..utils import logger, generate_ds, json_body, \
     get_async_retry, get_validate
 
 URL_SIGN = "https://bbs-api.mihoyo.com/apihub/app/api/signIn"
@@ -117,7 +117,7 @@ class BaseMission:
         :param retry: 是否允许重试
         :return: (BaseApiStatus, 签到获得的米游币数量)
         """
-        content = {"gids": str(self.gids)}
+        body = json_body({"gids": str(self.gids)})
         retrying = get_async_retry(retry)
         retrying.retry = retrying.retry and tenacity.retry_if_result(lambda x: x is None)
         try:
@@ -125,12 +125,13 @@ class BaseMission:
                 with attempt:
                     headers = HEADERS_OLD.copy()
                     headers["x-rpc-device_id"] = self.account.device_id_android
-                    headers["DS"] = generate_ds(data=content)
+                    headers["Content-Type"] = "application/json"
+                    headers["DS"] = generate_ds(data=body)
                     async with httpx.AsyncClient() as client:
                         res = await client.post(
                             URL_SIGN,
                             headers=headers,
-                            json=content,
+                            content=body,
                             timeout=plugin_config.preference.timeout,
                             cookies=self.account.cookies.to_dict(v2_stoken=True, cookie_type=True)
                         )

@@ -9,7 +9,7 @@ from ..api.common import ApiResultHandler, HEADERS_API_TAKUMI_MOBILE, is_incorre
     device_login, device_save
 from ..model import GameRecord, BaseApiStatus, Award, GameSignInfo, GeetestResult, MmtData, plugin_config, plugin_env, \
     UserAccount
-from ..utils import logger, generate_ds, \
+from ..utils import logger, generate_ds, json_body, \
     get_async_retry
 
 __all__ = ["BaseGameSign", "GenshinImpactSign", "HonkaiImpact3Sign", "HoukaiGakuen2Sign", "TearsOfThemisSign",
@@ -170,7 +170,7 @@ class BaseGameSign:
             headers["x-rpc-channel"] = plugin_env.device_config.X_RPC_CHANNEL_ANDROID
             headers["x-rpc-sys_version"] = plugin_env.device_config.X_RPC_SYS_VERSION_ANDROID
             headers["x-rpc-client_type"] = "2"
-            headers["DS"] = generate_ds(data=content)
+            headers["DS"] = generate_ds(data=json_body(content))
             headers.pop("x-rpc-platform")
 
         try:
@@ -188,7 +188,7 @@ class BaseGameSign:
                             headers=headers,
                             cookies=self.account.cookies.to_dict(),
                             timeout=plugin_config.preference.timeout,
-                            json=content
+                            content=json_body(content)
                         )
 
                     api_result = ApiResultHandler(res.json())

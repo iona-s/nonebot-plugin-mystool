@@ -40,7 +40,7 @@ from ..model import GeetestResult, PluginDataManager, Preference, plugin_config,
 
 __all__ = ["GeneralMessageEvent", "GeneralPrivateMessageEvent", "GeneralGroupMessageEvent", "CommandBegin",
            "get_last_command_sep", "COMMAND_BEGIN", "set_logger", "logger", "PLUGIN", "custom_attempt_times",
-           "get_async_retry", "generate_device_id", "cookie_str_to_dict", "cookie_dict_to_str", "generate_ds",
+           "get_async_retry", "generate_device_id", "cookie_str_to_dict", "cookie_dict_to_str", "json_body", "generate_ds",
            "get_validate", "generate_seed_id", "generate_fp_locally", "get_file", "blur_phone", "generate_qr_img",
            "send_private_msg", "get_unique_users", "get_all_bind", "read_blacklist", "read_whitelist",
            "read_admin_list"]
@@ -184,6 +184,16 @@ def cookie_dict_to_str(cookie_dict: Dict[str, str]) -> str:
     return cookie_str
 
 
+def json_body(data: Union[dict, list]) -> str:
+    """
+    把请求体序列化为紧凑 JSON。
+
+    计算 DS 和实际发送必须使用完全相同的字符串；httpx 0.28 起 ``json=`` 改为紧凑序列化，
+    旧版本则带空格，因此请求时应先用本函数序列化，再分别传给 ``generate_ds(data=...)`` 和 ``content=``。
+    """
+    return json.dumps(data, separators=(",", ":"))
+
+
 def generate_ds(data: Union[str, dict, list, None] = None, params: Union[str, dict, None] = None,
                 platform: Literal["ios", "android"] = "ios", salt: Optional[str] = None):
     """
@@ -221,7 +231,7 @@ def generate_ds(data: Union[str, dict, list, None] = None, params: Union[str, di
             params = ""
 
         if not isinstance(data, str):
-            data = json.dumps(data)
+            data = json_body(data)
         if not isinstance(params, str):
             params = urlencode(params)
 

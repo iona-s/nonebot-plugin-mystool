@@ -15,7 +15,7 @@ from ..model import GameRecord, GameInfo, Good, Address, BaseApiStatus, MmtData,
     CreateMobileCaptchaStatus, GetGoodDetailStatus, ExchangeStatus, GeetestResultV4, GenshinNote, GenshinNoteStatus, \
     GetFpStatus, StarRailNoteStatus, StarRailNote, UserAccount, BBSCookies, ExchangePlan, ExchangeResult, plugin_env, \
     plugin_config, QueryGameTokenQrCodeStatus, MystoolModel
-from ..utils import generate_device_id, logger, generate_ds, \
+from ..utils import generate_device_id, logger, generate_ds, json_body, \
     get_async_retry, generate_seed_id, generate_fp_locally
 
 URL_LOGIN_TICKET_BY_CAPTCHA = "https://webapi.account.mihoyo.com/Api/login_by_mobilecaptcha"
@@ -516,9 +516,10 @@ async def device_login(account: UserAccount, retry: bool = True):
     try:
         async for attempt in get_async_retry(retry):
             with attempt:
-                headers["DS"] = generate_ds(data)
+                body = json_body(data)
+                headers["DS"] = generate_ds(body)
                 async with httpx.AsyncClient() as client:
-                    res = await client.post(URL_DEVICE_LOGIN, headers=headers, json=data,
+                    res = await client.post(URL_DEVICE_LOGIN, headers=headers, content=body,
                                             cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                             timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
@@ -561,9 +562,10 @@ async def device_save(account: UserAccount, retry: bool = True):
     try:
         async for attempt in get_async_retry(retry):
             with attempt:
-                headers["DS"] = generate_ds(data)
+                body = json_body(data)
+                headers["DS"] = generate_ds(body)
                 async with httpx.AsyncClient() as client:
-                    res = await client.post(URL_DEVICE_SAVE, headers=headers, json=data,
+                    res = await client.post(URL_DEVICE_SAVE, headers=headers, content=body,
                                             cookies=account.cookies.to_dict(v2_stoken=True, cookie_type=True),
                                             timeout=plugin_config.preference.timeout)
                 api_result = ApiResultHandler(res.json())
