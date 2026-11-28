@@ -40,7 +40,7 @@ from ..model import GeetestResult, PluginDataManager, Preference, plugin_config,
 
 __all__ = ["GeneralMessageEvent", "GeneralPrivateMessageEvent", "GeneralGroupMessageEvent", "CommandBegin",
            "get_last_command_sep", "COMMAND_BEGIN", "set_logger", "logger", "PLUGIN", "custom_attempt_times",
-           "get_async_retry", "generate_device_id", "cookie_str_to_dict", "cookie_dict_to_str", "json_body", "generate_ds",
+           "get_async_retry", "generate_device_id", "cookie_str_to_dict", "cookie_dict_to_str", "json_body", "generate_ds", "generate_passport_ds",
            "get_validate", "generate_seed_id", "generate_fp_locally", "get_file", "blur_phone", "generate_qr_img",
            "send_private_msg", "get_unique_users", "get_all_bind", "read_blacklist", "read_whitelist",
            "read_admin_list"]
@@ -240,6 +240,20 @@ def generate_ds(data: Union[str, dict, list, None] = None, params: Union[str, di
         c = hashlib.md5(
             f"salt={salt}&t={t}&r={r}&b={data}&q={params}".encode()).hexdigest()
         return f"{t},{r},{c}"
+
+
+def generate_passport_ds(body: str = "", query: str = "") -> str:
+    """
+    获取 passport-api（ma-cn-session / ma-cn-passport）接口所需的 DS
+
+    与米游社 App 一致：salt 为 PROD，随机串为 6 位字母，并签名请求体和查询串。
+    ``body`` 必须是实际发送的请求体字符串（建议用 ``json_body`` 序列化）。
+    """
+    t = str(int(time.time()))
+    r = "".join(random.sample(string.ascii_letters, 6))
+    c = hashlib.md5(
+        f"salt={plugin_env.salt_config.SALT_PROD}&t={t}&r={r}&b={body}&q={query}".encode()).hexdigest()
+    return f"{t},{r},{c}"
 
 
 async def get_validate(user: UserData, gt: str = None, challenge: str = None):

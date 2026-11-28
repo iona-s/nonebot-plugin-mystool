@@ -108,6 +108,16 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
     login_ticket: Optional[str] = None
     ltoken: Optional[str] = None
     mid: Optional[str] = None
+
+    # 新版凭据：由 stoken_v2 + mid 通过 passport exchange 接口换取，cookie_token / ltoken 为 v2_ 开头，
+    # 需要与下面配套的 *_v2 字段一起作为 Cookie 发送，旧版 cookie_token 已被米游社拒绝（retcode 10001）
+    account_id_v2: Optional[str] = None
+    account_mid_v2: Optional[str] = None
+    cookie_token_v2: Optional[str] = None
+    ltuid_v2: Optional[str] = None
+    ltmid_v2: Optional[str] = None
+    ltoken_v2: Optional[str] = None
+
     def __init__(self, **data: Any):
         super().__init__(**data)
         stoken = data.get("stoken")
@@ -163,8 +173,12 @@ class BBSCookies(BaseModelWithSetter, BaseModelWithUpdate):
     def update(self, cookies: Union[Dict[str, str], Cookies, "BBSCookies"]):
         """
         更新Cookies
+
+        传入 BBSCookies 对象时只合并其中非空的字段，避免用部分字段构造的对象把已有的 Cookie 清空
         """
-        if not isinstance(cookies, BBSCookies):
+        if isinstance(cookies, BBSCookies):
+            cookies = model_dump(cookies, exclude_none=True)
+        else:
             self.stoken = cookies.get("stoken") or self.stoken
             self.bbs_uid = cookies.get("bbs_uid") or self.bbs_uid
             cookies.pop("stoken", None)

@@ -6,7 +6,7 @@ import tenacity
 from nonebot.compat import type_validate_python
 
 from ..api.common import ApiResultHandler, is_incorrect_return, create_verification, \
-    verify_verification
+    verify_verification, refresh_cookies_by_stoken
 from ..model import BaseApiStatus, MissionStatus, MissionData, \
     MissionState, UserAccount, plugin_config, plugin_env, UserData
 from ..utils import logger, generate_ds, json_body, \
@@ -499,9 +499,21 @@ async def get_missions_state(account: UserAccount, retry: bool = True) -> Tuple[
     """
     获取米游币任务完成情况
 
+    登录失效时会先尝试用 stoken 自动续期 Cookie，成功后重试一次。米游币任务流程会先调用本函数。
+
     :param account: 用户账号
     :param retry: 是否允许重试
     """
+    status, state = await _get_missions_state_once(account, retry)
+    if status.login_expired and await refresh_cookies_by_stoken(account):
+        status, state = await _get_missions_state_once(account, retry)
+    return status, state
+
+
+async def _get_missions_state_once(account: UserAccount, retry: bool = True) -> Tuple[
+    BaseApiStatus,
+    Optional[MissionState]
+]:
     get_missions_status, missions = await get_missions(account)
     if not get_missions_status:
         return get_missions_status, None

@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Union
+from typing import Optional, Union
 
 from nonebot import on_command
 from nonebot.adapters.onebot.v11 import MessageEvent as OneBotV11MessageEvent, MessageSegment as OneBotV11MessageSegment
@@ -12,15 +12,14 @@ from nonebot.internal.matcher import Matcher
 from nonebot.internal.params import ArgStr
 from nonebot.params import T_State
 
-from ..api.common import get_ltoken_by_stoken, get_cookie_token_by_stoken, get_device_fp, fetch_game_token_qrcode, \
-    query_game_token_qrcode, \
-    get_token_by_game_token, get_cookie_token_by_game_token
+from ..api.common import get_device_fp, fetch_hyp_qrcode, query_hyp_qrcode, get_bbs_stoken_by_hyp_stoken, \
+    refresh_cookies_by_stoken
 from ..command.common import CommandRegistry
 from ..model import PluginDataManager, plugin_config, UserAccount, UserData, CommandUsage, BBSCookies, \
     QueryGameTokenQrCodeStatus, GetCookieStatus
 from ..utils import logger, COMMAND_BEGIN, GeneralMessageEvent, GeneralPrivateMessageEvent, \
     GeneralGroupMessageEvent, \
-    read_blacklist, read_whitelist, generate_device_id, generate_qr_img
+    read_blacklist, read_whitelist, generate_device_id, generate_qr_img, generate_fp_locally
 
 __all__ = ["get_cookie", "output_cookies"]
 
@@ -53,14 +52,10 @@ async def handle_first_receive(event: Union[GeneralMessageEvent]):
         if isinstance(event, DirectMessageCreateEvent):
             user.qq_guild[user_id] = event.channel_id
 
-        # 1. 获取 GameToken 登录二维码
-        device_id = generate_device_id()
-        login_status, fetch_qrcode_ret = await fetch_game_token_qrcode(
-            device_id,
-            plugin_config.preference.game_token_app_id
-        )
+        # 1. 获取米游社扫码登录二维码（HYP 启动器扫码；旧的 hk4e-sdk GameToken 扫码已无法完成确认）
+        login_status, fetch_qrcode_ret = await fetch_hyp_qrcode()
         if fetch_qrcode_ret:
-            qrcode_url, qrcode_ticket = fetch_qrcode_ret
+            qrcode_url, qrcode_ticket, qrcode_device_id = fetch_qrcode_ret
             await get_cookie.send("请用米游社App扫描下面的二维码进行登录")
             image_bytes = generate_qr_img(qrcode_url)
             if isinstance(event, OneBotV11MessageEvent):
@@ -76,83 +71,67 @@ async def handle_first_receive(event: Union[GeneralMessageEvent]):
                     logger.exception("发送包含二维码的登录消息失败")
                     await get_cookie.finish("⚠️发送二维码失败，无法登录")
 
-            # 2. 从二维码登录获取 GameToken
+            # 2. 等待扫码确认，得到启动器作用域的 stoken_v2 和 mid
             qrcode_query_times = round(
                 plugin_config.preference.qrcode_wait_time / plugin_config.preference.qrcode_query_interval
             )
-            bbs_uid, game_token = None, None
+            qr_cookies: Optional[BBSCookies] = None
             for _ in range(qrcode_query_times):
-                login_status, query_qrcode_ret = await query_game_token_qrcode(
-                    qrcode_ticket,
-                    device_id,
-                    plugin_config.preference.game_token_app_id
-                )
-                if query_qrcode_ret:
-                    bbs_uid, game_token = query_qrcode_ret
-                    logger.success(f"用户 {bbs_uid} 成功获取 game_token: {game_token}")
+                login_status, qr_cookies = await query_hyp_qrcode(qrcode_ticket, qrcode_device_id)
+                if qr_cookies:
                     break
-                elif login_status.qrcode_expired:
-                    await get_cookie.finish("⚠️二维码已过期，登录失败")
-                elif not login_status:
+                elif login_status.qrcode_init or login_status.qrcode_scanned:
                     await asyncio.sleep(plugin_config.preference.qrcode_query_interval)
                     continue
+                elif login_status.qrcode_expired:
+                    await get_cookie.finish("⚠️二维码已过期，登录失败")
+                else:
+                    break
+            else:
+                await get_cookie.finish("⚠️获取二维码扫描状态超时，请尝试重新登录")
 
-            if bbs_uid and game_token:
-                cookies = BBSCookies()
-                cookies.bbs_uid = bbs_uid
+            if qr_cookies:
+                bbs_uid = qr_cookies.bbs_uid
+                logger.success(f"用户 {bbs_uid} 扫码登录已确认")
                 account = PluginDataManager.plugin_data.users[user_id].accounts.get(bbs_uid)
                 """当前的账户数据对象"""
                 if not account or not account.cookies:
+                    cookies = BBSCookies()
+                    cookies.bbs_uid = bbs_uid
                     user.accounts.update({
                         bbs_uid: UserAccount(
                             phone_number=None,
                             cookies=cookies,
-                            device_id_ios=device_id,
+                            device_id_ios=generate_device_id(),
                             device_id_android=generate_device_id())
                     })
                     account = user.accounts[bbs_uid]
-                else:
-                    account.cookies.update(cookies)
-                fp_status, account.device_fp = await get_device_fp(device_id)
+                fp_status, device_fp = await get_device_fp(account.device_id_ios)
                 if fp_status:
-                    logger.success(f"用户 {bbs_uid} 成功获取 device_fp: {account.device_fp}")
+                    account.device_fp = device_fp
+                    logger.success(f"用户 {bbs_uid} 成功获取 device_fp")
+
+                # 3. 启动器作用域的 stoken 换成米游社 App 作用域（米游币任务需要）
+                login_status, bbs_cookies = await get_bbs_stoken_by_hyp_stoken(
+                    qr_cookies,
+                    qrcode_device_id,
+                    account.device_fp or generate_fp_locally()
+                )
+                if login_status:
+                    logger.success(f"用户 {bbs_uid} 成功换取米游社 App stoken")
+                else:
+                    logger.warning(f"用户 {bbs_uid} 换取米游社 App stoken 失败，改用扫码得到的 stoken，米游币任务可能失败")
+                    bbs_cookies = qr_cookies
+                # 新登录的 stoken_v2 优先；清掉旧的 stoken_v1，否则 stoken 属性仍会返回旧值
+                account.cookies.stoken_v1 = None
+                account.cookies.update(bbs_cookies)
                 PluginDataManager.write_plugin_data()
 
+                # 4. 用 stoken_v2 + mid 换取 cookie_token / ltoken（同时保存插件数据）
+                login_status = await refresh_cookies_by_stoken(account, force=True)
                 if login_status:
-                    # 3. 通过 GameToken 获取 stoken_v2
-                    login_status, cookies = await get_token_by_game_token(bbs_uid, game_token)
-                    if login_status:
-                        logger.success(f"用户 {bbs_uid} 成功获取 stoken_v2: {cookies.stoken_v2}")
-                        account.cookies.update(cookies)
-                        PluginDataManager.write_plugin_data()
-
-                        if account.cookies.stoken_v2:
-                            # 5. 通过 stoken_v2 获取 ltoken
-                            login_status, cookies = await get_ltoken_by_stoken(account.cookies, device_id)
-                            if login_status:
-                                logger.success(f"用户 {bbs_uid} 成功获取 ltoken: {cookies.ltoken}")
-                                account.cookies.update(cookies)
-                                PluginDataManager.write_plugin_data()
-
-                            # 6.1. 通过 stoken_v2 获取 cookie_token
-                            login_status, cookies = await get_cookie_token_by_stoken(account.cookies, device_id)
-                            if login_status:
-                                logger.success(f"用户 {bbs_uid} 成功获取 cookie_token: {cookies.cookie_token}")
-                                account.cookies.update(cookies)
-                                PluginDataManager.write_plugin_data()
-
-                                logger.success(
-                                    f"{plugin_config.preference.log_head}米游社账户 {bbs_uid} 绑定成功")
-                                await get_cookie.finish(f"🎉米游社账户 {bbs_uid} 绑定成功")
-                        else:
-                            # 6.2. 通过 GameToken 获取 cookie_token
-                            login_status, cookies = await get_cookie_token_by_game_token(bbs_uid, game_token)
-                            if login_status:
-                                logger.success(f"用户 {bbs_uid} 成功获取 cookie_token: {cookies.cookie_token}")
-                                account.cookies.update(cookies)
-                                PluginDataManager.write_plugin_data()
-            else:
-                await get_cookie.finish("⚠️获取二维码扫描状态超时，请尝试重新登录")
+                    logger.success(f"{plugin_config.preference.log_head}米游社账户 {bbs_uid} 绑定成功")
+                    await get_cookie.finish(f"🎉米游社账户 {bbs_uid} 绑定成功")
 
         if not login_status:
             notice_text = "⚠️登录失败："

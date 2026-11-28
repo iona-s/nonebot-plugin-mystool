@@ -1,5 +1,6 @@
 import json
 import time
+import uuid
 from functools import partial
 from typing import List, Optional, Tuple, Dict, Any, Union, Type
 from urllib.parse import urlencode, urlparse, parse_qs
@@ -14,9 +15,9 @@ from ..model import GameRecord, GameInfo, Good, Address, BaseApiStatus, MmtData,
     GetCookieStatus, \
     CreateMobileCaptchaStatus, GetGoodDetailStatus, ExchangeStatus, GeetestResultV4, GenshinNote, GenshinNoteStatus, \
     GetFpStatus, StarRailNoteStatus, StarRailNote, UserAccount, BBSCookies, ExchangePlan, ExchangeResult, plugin_env, \
-    plugin_config, QueryGameTokenQrCodeStatus, MystoolModel
+    plugin_config, QueryGameTokenQrCodeStatus, MystoolModel, PluginDataManager
 from ..utils import generate_device_id, logger, generate_ds, json_body, \
-    get_async_retry, generate_seed_id, generate_fp_locally
+    get_async_retry, generate_seed_id, generate_fp_locally, generate_passport_ds
 
 URL_LOGIN_TICKET_BY_CAPTCHA = "https://webapi.account.mihoyo.com/Api/login_by_mobilecaptcha"
 URL_LOGIN_TICKET_BY_PASSWORD = "https://webapi.account.mihoyo.com/Api/login_by_password"
@@ -54,6 +55,22 @@ URL_FETCH_GAME_TOKEN_QRCODE = "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/q
 URL_QUERY_GAME_TOKEN_QRCODE = "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/qrcode/query"
 URL_GET_TOKEN_BY_GAME_TOKEN = "https://api-takumi.mihoyo.com/account/ma-cn-session/app/getTokenByGameToken"
 URL_GET_COOKIE_TOKEN_BY_GAME_TOKEN = "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoByGameToken"
+URL_EXCHANGE_TOKEN = "https://passport-api.mihoyo.com/account/ma-cn-session/app/exchange"
+URL_HYP_CREATE_QRCODE = "https://passport-api.mihoyo.com/account/ma-cn-passport/app/createQRLogin"
+URL_HYP_QUERY_QRCODE = "https://passport-api.mihoyo.com/account/ma-cn-passport/app/queryQRLoginStatus"
+URL_CREATE_AUTH_TICKET = "https://passport-api.mihoyo.com/account/ma-cn-verifier/app/createAuthTicketByGameBiz"
+URL_LOGIN_BY_AUTH_TICKET = "https://passport-api.mihoyo.com/account/ma-cn-passport/app/loginByAuthTicket"
+
+APP_ID_BBS = "bll8iq97cem8"
+"""米游社 App 的 x-rpc-app_id"""
+APP_ID_HYP = "ddxf5dufpuyo"
+"""米哈游启动器（HYP）的 x-rpc-app_id"""
+HYP_VERSION = "1.3.3.182"
+EXCHANGE_TOKEN_TYPE_STOKEN = 1
+EXCHANGE_TOKEN_TYPE_LTOKEN = 2
+EXCHANGE_TOKEN_TYPE_COOKIE_TOKEN = 4
+REFRESH_COOKIES_BACKOFF = 6 * 3600
+"""用 stoken 自动续期 Cookie 失败后，多久之内不再重试（秒）"""
 
 HEADERS_WEBAPI = {
     "Host": "webapi.account.mihoyo.com",
@@ -411,9 +428,22 @@ async def get_game_record(account: UserAccount, retry: bool = True) -> Tuple[Bas
     """
     获取用户绑定的游戏账户信息，返回一个GameRecord对象的列表
 
+    登录失效时会先尝试用 stoken 自动续期 Cookie，成功后重试一次。
+    签到、便笺等流程都会先调用本函数，因此续期后的 Cookie 会被后续请求沿用。
+
     :param account: 用户账户数据
     :param retry: 是否允许重试
     """
+    status, records = await _get_game_record_once(account, retry)
+    if status.login_expired and await refresh_cookies_by_stoken(account):
+        status, records = await _get_game_record_once(account, retry)
+    return status, records
+
+
+async def _get_game_record_once(account: UserAccount, retry: bool = True) -> Tuple[
+    BaseApiStatus,
+    Optional[List[GameRecord]]
+]:
     try:
         async for attempt in get_async_retry(retry):
             with attempt:
@@ -1141,55 +1171,180 @@ async def get_login_ticket_by_password(account: str, password: str, mmt_data: Mm
             return GetCookieStatus(network_error=True), None
 
 
-async def get_cookie_token_by_stoken(cookies: BBSCookies, device_id: str = None, retry: bool = True) -> Tuple[
-    GetCookieStatus,
-    Optional[BBSCookies]
-]:
+def _passport_app_headers(body: str, device_id: str, device_fp: str) -> Dict[str, str]:
+    """passport-api 中以米游社 App 身份调用的接口（exchange、loginByAuthTicket）所用的 Headers"""
+    return {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "x-rpc-app_id": APP_ID_BBS,
+        "x-rpc-client_type": "2",
+        "x-rpc-device_id": device_id,
+        "x-rpc-device_fp": device_fp,
+        "x-rpc-device_name": "OnePlus%20PHK110",
+        "x-rpc-device_model": "PHK110",
+        "x-rpc-sys_version": "16",
+        "x-rpc-game_biz": "bbs_cn",
+        "x-rpc-app_version": "2.102.1",
+        "x-rpc-sdk_version": "2.44.0",
+        "x-rpc-account_version": "2.44.0",
+        "x-rpc-lifecycle_id": str(uuid.uuid4()),
+        "DS": generate_passport_ds(body),
+        "User-Agent": "okhttp/4.9.3",
+    }
+
+
+def _hyp_headers(device_id: str, device_fp: Optional[str] = None) -> Dict[str, str]:
+    """passport-api 中以米哈游启动器（HYP）身份调用的接口所用的 Headers"""
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "x-rpc-app_id": APP_ID_HYP,
+        "x-rpc-client_type": "3",
+        "x-rpc-device_id": device_id,
+        "User-Agent": f"HYPContainer/{HYP_VERSION}",
+    }
+    if device_fp:
+        headers.update({
+            "x-rpc-game_biz": "hyp_cn",
+            "x-rpc-sdk_version": "2.55.2",
+            "x-rpc-device_fp": device_fp,
+        })
+    return headers
+
+
+def _parse_passport_token(api_result: "ApiResultHandler") -> Tuple[str, str, str]:
+    """从 passport 接口返回中取出 (token, aid, mid)，缺失的字段为空字符串"""
+    data = api_result.data or {}
+    token = (data.get("token") or {}).get("token") or ""
+    user_info = data.get("user_info") or {}
+    return token, str(user_info.get("aid") or ""), str(user_info.get("mid") or "")
+
+
+async def exchange_token_by_stoken(
+        cookies: BBSCookies,
+        dst_token_type: int,
+        device_id: Optional[str] = None,
+        device_fp: Optional[str] = None,
+        retry: bool = True
+) -> Tuple[GetCookieStatus, Optional[Tuple[str, str, str]]]:
     """
-    通过 stoken_v2 获取 cookie_token
+    用 stoken_v2 + mid 通过 passport exchange 接口换取其他类型的凭据（米游社 App 现行的方式）
+
+    :param cookies: 米游社Cookies，需要包含 stoken_v2 和 mid
+    :param dst_token_type: 目标凭据类型，见 ``EXCHANGE_TOKEN_TYPE_*``
+    :param device_id: X_RPC_DEVICE_ID
+    :param device_fp: X_RPC_DEVICE_FP
+    :param retry: 是否允许重试
+    :return: 成功时返回 ``(token, aid, mid)``
+    """
+    if not cookies.stoken_v2:
+        return GetCookieStatus(missing_stoken_v2=True), None
+    if not cookies.mid:
+        return GetCookieStatus(missing_mid=True), None
+    body = json_body({
+        "src_token": {"token": cookies.stoken_v2, "token_type": EXCHANGE_TOKEN_TYPE_STOKEN},
+        "mid": cookies.mid,
+        "dst_token_type": dst_token_type,
+    })
+    device_id = device_id or generate_device_id()
+    device_fp = device_fp or generate_fp_locally()
+    try:
+        async for attempt in get_async_retry(retry):
+            with attempt:
+                async with httpx.AsyncClient() as client:
+                    res = await client.post(
+                        URL_EXCHANGE_TOKEN,
+                        content=body,
+                        headers=_passport_app_headers(body, device_id, device_fp),
+                        timeout=plugin_config.preference.timeout
+                    )
+                api_result = ApiResultHandler(res.json())
+                if api_result.retcode == 0:
+                    token, aid, mid = _parse_passport_token(api_result)
+                    if not token:
+                        logger.warning(f"通过 stoken 换取凭据(type={dst_token_type}): 返回中没有 token")
+                        return GetCookieStatus(incorrect_return=True), None
+                    return GetCookieStatus(success=True), (token, aid, mid)
+                logger.warning(f"通过 stoken 换取凭据(type={dst_token_type}) 失败: "
+                               f"retcode={api_result.retcode} message={api_result.message}")
+                if api_result.login_expired:
+                    return GetCookieStatus(login_expired=True), None
+                return GetCookieStatus(incorrect_return=True), None
+    except tenacity.RetryError as e:
+        if is_incorrect_return(e):
+            logger.exception(f"通过 stoken 换取凭据(type={dst_token_type}): 服务器没有正确返回")
+            return GetCookieStatus(incorrect_return=True), None
+        else:
+            logger.exception(f"通过 stoken 换取凭据(type={dst_token_type}): 网络请求失败")
+            return GetCookieStatus(network_error=True), None
+
+
+async def get_cookie_token_by_stoken(
+        cookies: BBSCookies,
+        device_id: str = None,
+        retry: bool = True,
+        device_fp: Optional[str] = None
+) -> Tuple[GetCookieStatus, Optional[BBSCookies]]:
+    """
+    通过 stoken_v2 和 mid 换取 cookie_token（v2），结果直接写入传入的 cookies 对象
 
     :param cookies: 米游社Cookies，需要包含 stoken_v2 和 mid
     :param device_id: X_RPC_DEVICE_ID
     :param retry: 是否允许重试
+    :param device_fp: X_RPC_DEVICE_FP
 
     >>> import asyncio
     >>> coroutine = get_cookie_token_by_stoken(BBSCookies())
     >>> assert asyncio.new_event_loop().run_until_complete(coroutine)[0].success is False
     """
-    headers = HEADERS_PASSPORT_API.copy()
-    headers["x-rpc-device_id"] = device_id if device_id else generate_device_id()
-    if not cookies.stoken_v2:
-        return GetCookieStatus(missing_stoken_v2=True), None
-    try:
-        async for attempt in get_async_retry(retry):
-            with attempt:
-                async with httpx.AsyncClient() as client:
-                    res = await client.get(
-                        URL_COOKIE_TOKEN_BY_STOKEN,
-                        cookies=cookies.to_dict(v2_stoken=True, cookie_type=True),
-                        headers=headers,
-                        timeout=plugin_config.preference.timeout
-                    )
-                api_result = ApiResultHandler(res.json())
-                if api_result.success:
-                    cookies.cookie_token = api_result.data["cookie_token"]
-                    if not cookies.bbs_uid:
-                        cookies.bbs_uid = api_result.data["uid"]
-                    return GetCookieStatus(success=True), cookies
-                elif api_result.login_expired:
-                    logger.warning("通过 stoken 获取 cookie_token: 登录失效")
-                    return GetCookieStatus(login_expired=True), None
-                else:
-                    raise IncorrectReturn
+    status, ret = await exchange_token_by_stoken(cookies, EXCHANGE_TOKEN_TYPE_COOKIE_TOKEN, device_id, device_fp,
+                                                 retry)
+    if not status:
+        return status, None
+    token, aid, mid = ret
+    if not cookies.bbs_uid and aid:
+        cookies.bbs_uid = aid
+    mid = mid or cookies.mid
+    cookies.cookie_token = token
+    if token.startswith("v2_"):
+        cookies.cookie_token_v2 = token
+        cookies.account_id_v2 = cookies.bbs_uid
+        cookies.account_mid_v2 = mid
+    return GetCookieStatus(success=True), cookies
 
-    except tenacity.RetryError as e:
-        if is_incorrect_return(e):
-            logger.exception("通过 stoken 获取 cookie_token: 服务器没有正确返回")
-            logger.debug(f"网络请求返回: {res.text}")
-            return GetCookieStatus(incorrect_return=True), None
-        else:
-            logger.exception("通过 stoken 获取 cookie_token: 网络请求失败")
-            return GetCookieStatus(network_error=True), None
+
+_refresh_failed_at: Dict[str, float] = {}
+"""自动续期 Cookie 失败的时间，键为米游社 UID"""
+
+
+async def refresh_cookies_by_stoken(account: UserAccount, force: bool = False) -> GetCookieStatus:
+    """
+    用账户保存的 stoken_v2 + mid 重新换取 cookie_token 和 ltoken，并保存插件数据
+
+    用于米游社停用旧版 cookie_token 后自动恢复，无需用户重新扫码。失败后 ``REFRESH_COOKIES_BACKOFF`` 秒内不再重试。
+
+    :param account: 用户账户数据
+    :param force: 忽略失败退避（例如刚扫码登录时）
+    """
+    bbs_uid = account.bbs_uid or ""
+    failed_at = _refresh_failed_at.get(bbs_uid)
+    if not force and failed_at and time.time() - failed_at < REFRESH_COOKIES_BACKOFF:
+        return GetCookieStatus(login_expired=True)
+
+    device_id = account.device_id_android or generate_device_id()
+    device_fp = account.device_fp or generate_fp_locally()
+    status, _ = await get_cookie_token_by_stoken(account.cookies, device_id, device_fp=device_fp)
+    if not status:
+        _refresh_failed_at[bbs_uid] = time.time()
+        logger.warning(f"用户 {account.display_name} 用 stoken 续期 cookie_token 失败，需要重新登录")
+        return status
+    lt_status, _ = await get_ltoken_by_stoken(account.cookies, device_id, device_fp=device_fp)
+    if not lt_status:
+        logger.warning(f"用户 {account.display_name} 用 stoken 续期 ltoken 失败，仅更新了 cookie_token")
+    _refresh_failed_at.pop(bbs_uid, None)
+    PluginDataManager.write_plugin_data()
+    logger.success(f"用户 {account.display_name} 已用 stoken 续期 cookie_token / ltoken")
+    return GetCookieStatus(success=True)
 
 
 async def get_stoken_v2_by_v1(cookies: BBSCookies, device_id: str = None, retry: bool = True) -> Tuple[
@@ -1248,55 +1403,37 @@ async def get_stoken_v2_by_v1(cookies: BBSCookies, device_id: str = None, retry:
             return GetCookieStatus(network_error=True), None
 
 
-async def get_ltoken_by_stoken(cookies: BBSCookies, device_id: str = None, retry: bool = True) -> Tuple[
-    GetCookieStatus,
-    Optional[BBSCookies]
-]:
+async def get_ltoken_by_stoken(
+        cookies: BBSCookies,
+        device_id: str = None,
+        retry: bool = True,
+        device_fp: Optional[str] = None
+) -> Tuple[GetCookieStatus, Optional[BBSCookies]]:
     """
-    通过 stoken_v2 和 mid 获取 ltoken
+    通过 stoken_v2 和 mid 换取 ltoken（v2），结果直接写入传入的 cookies 对象
 
     :param cookies: 米游社Cookies，需要包含 stoken_v2 和 mid
     :param device_id: X_RPC_DEVICE_ID
     :param retry: 是否允许重试
+    :param device_fp: X_RPC_DEVICE_FP
 
     >>> import asyncio
     >>> coroutine = get_ltoken_by_stoken(BBSCookies())
     >>> assert asyncio.new_event_loop().run_until_complete(coroutine)[0].success is False
     """
-    headers = HEADERS_PASSPORT_API.copy()
-    headers["x-rpc-device_id"] = device_id if device_id else generate_device_id()
-    if not cookies.stoken_v2:
-        return GetCookieStatus(missing_stoken_v2=True), None
-    if not cookies.mid:
-        return GetCookieStatus(missing_mid=True), None
-    try:
-        async for attempt in get_async_retry(retry):
-            with attempt:
-                async with httpx.AsyncClient() as client:
-                    res = await client.get(
-                        URL_LTOKEN_BY_STOKEN,
-                        cookies=cookies.to_dict(v2_stoken=True, cookie_type=True),
-                        headers=headers,
-                        timeout=plugin_config.preference.timeout
-                    )
-                api_result = ApiResultHandler(res.json())
-                if api_result.success:
-                    cookies.ltoken = api_result.data["ltoken"]
-                    return GetCookieStatus(success=True), cookies
-                elif api_result.login_expired:
-                    logger.warning("通过 stoken 获取 ltoken: 登录失效")
-                    return GetCookieStatus(login_expired=True), None
-                else:
-                    raise IncorrectReturn
-
-    except tenacity.RetryError as e:
-        if is_incorrect_return(e):
-            logger.exception("通过 stoken 获取 ltoken: 服务器没有正确返回")
-            logger.debug(f"网络请求返回: {res.text}")
-            return GetCookieStatus(incorrect_return=True), None
-        else:
-            logger.exception("通过 stoken 获取 ltoken: 网络请求失败")
-            return GetCookieStatus(network_error=True), None
+    status, ret = await exchange_token_by_stoken(cookies, EXCHANGE_TOKEN_TYPE_LTOKEN, device_id, device_fp, retry)
+    if not status:
+        return status, None
+    token, aid, mid = ret
+    if not cookies.bbs_uid and aid:
+        cookies.bbs_uid = aid
+    mid = mid or cookies.mid
+    cookies.ltoken = token
+    if token.startswith("v2_"):
+        cookies.ltoken_v2 = token
+        cookies.ltuid_v2 = cookies.bbs_uid
+        cookies.ltmid_v2 = mid
+    return GetCookieStatus(success=True), cookies
 
 
 async def get_device_fp(device_id: str, retry: bool = True) -> Tuple[GetFpStatus, Optional[str]]:
@@ -1895,3 +2032,176 @@ async def get_cookie_token_by_game_token(
         else:
             logger.exception("通过 GameToken 获取 CookieToken(get_cookie_token_by_game_token) - 请求失败")
             return BaseApiStatus(network_error=True), None
+
+
+async def fetch_hyp_qrcode(retry: bool = True) -> Tuple[BaseApiStatus, Optional[Tuple[str, str, str]]]:
+    """
+    获取米游社扫码登录二维码（米哈游启动器 HYP 扫码，替代已无法使用的 hk4e-sdk GameToken 扫码）
+
+    :param retry: 是否允许重试
+    :return: 成功时返回 ``(二维码URL, ticket, device_id)``，查询扫码状态时需要原样传回 ticket 和 device_id
+    """
+    device_id = uuid.uuid4().hex + uuid.uuid4().hex
+    try:
+        async for attempt in get_async_retry(retry):
+            with attempt:
+                async with httpx.AsyncClient() as client:
+                    res = await client.post(
+                        URL_HYP_CREATE_QRCODE,
+                        content=json_body({}),
+                        headers=_hyp_headers(device_id),
+                        timeout=plugin_config.preference.timeout
+                    )
+                api_result = ApiResultHandler(res.json())
+                if api_result.retcode == 0:
+                    return BaseApiStatus(success=True), (api_result.data["url"], api_result.data["ticket"], device_id)
+                logger.warning(f"获取米游社扫码登录二维码失败: retcode={api_result.retcode} "
+                               f"message={api_result.message}")
+                return BaseApiStatus(), None
+    except tenacity.RetryError as e:
+        if is_incorrect_return(e):
+            logger.exception("获取米游社扫码登录二维码(fetch_hyp_qrcode) - 服务器没有正确返回")
+            return BaseApiStatus(incorrect_return=True), None
+        else:
+            logger.exception("获取米游社扫码登录二维码(fetch_hyp_qrcode) - 请求失败")
+            return BaseApiStatus(network_error=True), None
+
+
+async def query_hyp_qrcode(
+        ticket: str,
+        device_id: str,
+        retry: bool = True
+) -> Tuple[QueryGameTokenQrCodeStatus, Optional[BBSCookies]]:
+    """
+    查询米游社扫码登录（HYP）二维码状态
+
+    :param ticket: ``fetch_hyp_qrcode`` 返回的 ticket
+    :param device_id: ``fetch_hyp_qrcode`` 返回的 device_id
+    :param retry: 是否允许重试
+    :return: 确认登录后返回包含 bbs_uid、stoken_v2（启动器作用域）和 mid 的 BBSCookies
+    """
+    try:
+        async for attempt in get_async_retry(retry):
+            with attempt:
+                async with httpx.AsyncClient() as client:
+                    res = await client.post(
+                        URL_HYP_QUERY_QRCODE,
+                        content=json_body({"ticket": ticket}),
+                        headers=_hyp_headers(device_id),
+                        timeout=plugin_config.preference.timeout
+                    )
+                api_result = ApiResultHandler(res.json())
+                if api_result.retcode != 0:
+                    # 二维码过期、被取消等情况都会返回非 0 的 retcode
+                    logger.info(f"米游社扫码登录二维码已失效: retcode={api_result.retcode} "
+                                f"message={api_result.message}")
+                    return QueryGameTokenQrCodeStatus(qrcode_expired=True), None
+                stat = api_result.data.get("status")
+                if stat == "Created":
+                    return QueryGameTokenQrCodeStatus(qrcode_init=True), None
+                if stat == "Scanned":
+                    return QueryGameTokenQrCodeStatus(qrcode_scanned=True), None
+                if stat != "Confirmed":
+                    logger.warning(f"米游社扫码登录二维码状态未知: {stat}")
+                    return QueryGameTokenQrCodeStatus(incorrect_return=True), None
+
+                tokens: List[Dict[str, Any]] = api_result.data.get("tokens") or []
+                user_info: Dict[str, Any] = api_result.data.get("user_info") or {}
+                stoken = next((t.get("token") for t in tokens if t.get("token_type") == EXCHANGE_TOKEN_TYPE_STOKEN
+                               or t.get("name") in ("stoken", "stoken_v2")), None)
+                if not stoken and tokens:
+                    stoken = tokens[0].get("token")
+                aid = str(user_info.get("aid") or user_info.get("uid") or "")
+                mid = str(user_info.get("mid") or "")
+                if not stoken or not aid or not mid:
+                    logger.warning("米游社扫码登录已确认，但返回中缺少 stoken / aid / mid")
+                    return QueryGameTokenQrCodeStatus(incorrect_return=True), None
+                cookies = BBSCookies(stoken=stoken, mid=mid)
+                cookies.bbs_uid = aid
+                return QueryGameTokenQrCodeStatus(success=True), cookies
+    except tenacity.RetryError as e:
+        if is_incorrect_return(e):
+            logger.exception("查询米游社扫码登录(query_hyp_qrcode) - 服务器没有正确返回")
+            return QueryGameTokenQrCodeStatus(incorrect_return=True), None
+        else:
+            logger.exception("查询米游社扫码登录(query_hyp_qrcode) - 请求失败")
+            return QueryGameTokenQrCodeStatus(network_error=True), None
+
+
+async def get_bbs_stoken_by_hyp_stoken(
+        cookies: BBSCookies,
+        device_id: str,
+        device_fp: Optional[str] = None,
+        retry: bool = True
+) -> Tuple[GetCookieStatus, Optional[BBSCookies]]:
+    """
+    把 HYP 扫码得到的启动器作用域 stoken 换成米游社 App 作用域的 stoken
+
+    启动器作用域的 stoken 会被米游社讨论区签到等接口拒绝（-100），需要先用它创建 AuthTicket，再以米游社 App 身份登录。
+
+    :param cookies: ``query_hyp_qrcode`` 返回的 BBSCookies，需要包含 bbs_uid、stoken_v2 和 mid
+    :param device_id: 扫码时使用的 device_id
+    :param device_fp: X_RPC_DEVICE_FP
+    :param retry: 是否允许重试
+    :return: 成功时返回包含 bbs_uid、米游社 App stoken_v2 和 mid 的新 BBSCookies
+    """
+    if not cookies.stoken_v2:
+        return GetCookieStatus(missing_stoken_v2=True), None
+    if not cookies.mid:
+        return GetCookieStatus(missing_mid=True), None
+    if not (cookies.bbs_uid or "").isdigit():
+        return GetCookieStatus(missing_bbs_uid=True), None
+    device_fp = device_fp or generate_fp_locally()
+    step = "创建 AuthTicket"
+    try:
+        async for attempt in get_async_retry(retry):
+            with attempt:
+                step = "创建 AuthTicket"
+                ticket_body = json_body({
+                    "game_biz": "bbs_cn",
+                    "stoken": cookies.stoken_v2,
+                    "uid": int(cookies.bbs_uid),
+                    "mid": cookies.mid,
+                })
+                async with httpx.AsyncClient() as client:
+                    res = await client.post(
+                        URL_CREATE_AUTH_TICKET,
+                        content=ticket_body,
+                        headers=_hyp_headers(device_id, device_fp),
+                        timeout=plugin_config.preference.timeout
+                    )
+                    api_result = ApiResultHandler(res.json())
+                    ticket = (api_result.data or {}).get("ticket") if api_result.retcode == 0 else None
+                    if not ticket:
+                        logger.warning(f"换取米游社 App stoken - {step} 失败: retcode={api_result.retcode} "
+                                       f"message={api_result.message}")
+                        if api_result.login_expired:
+                            return GetCookieStatus(login_expired=True), None
+                        return GetCookieStatus(incorrect_return=True), None
+
+                    step = "AuthTicket 登录"
+                    login_body = json_body({"ticket": ticket})
+                    res = await client.post(
+                        URL_LOGIN_BY_AUTH_TICKET,
+                        content=login_body,
+                        headers=_passport_app_headers(login_body, device_id, device_fp),
+                        timeout=plugin_config.preference.timeout
+                    )
+                api_result = ApiResultHandler(res.json())
+                token, aid, mid = _parse_passport_token(api_result) if api_result.retcode == 0 else ("", "", "")
+                if not token:
+                    logger.warning(f"换取米游社 App stoken - {step} 失败: retcode={api_result.retcode} "
+                                   f"message={api_result.message}")
+                    if api_result.login_expired:
+                        return GetCookieStatus(login_expired=True), None
+                    return GetCookieStatus(incorrect_return=True), None
+                new_cookies = BBSCookies(stoken=token, mid=mid or cookies.mid)
+                new_cookies.bbs_uid = aid or cookies.bbs_uid
+                return GetCookieStatus(success=True), new_cookies
+    except tenacity.RetryError as e:
+        if is_incorrect_return(e):
+            logger.exception(f"换取米游社 App stoken - {step}: 服务器没有正确返回")
+            return GetCookieStatus(incorrect_return=True), None
+        else:
+            logger.exception(f"换取米游社 App stoken - {step}: 网络请求失败")
+            return GetCookieStatus(network_error=True), None
